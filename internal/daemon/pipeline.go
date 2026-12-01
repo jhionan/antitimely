@@ -170,6 +170,7 @@ type transcriptSession struct {
 	lastActivity int64  // unix seconds of newest entry seen
 	cwd          string // authoritative cwd from the transcript body
 	cmdCwd       string // Codex: cwd of the newest command, preferred over cwd
+	codexSub     bool   // Codex: the rollout is a sub-agent's (no human turns)
 }
 
 type Pipeline struct {

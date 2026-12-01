@@ -320,3 +320,20 @@ RETURNING id;
 -- Cheap "has anything changed?" probe for the live status view: the newest
 -- tick timestamp (0 when there are no ticks). Indexed, ~instant.
 SELECT CAST(COALESCE(MAX(ts), 0) AS INTEGER) AS max_ts FROM ticks;
+
+-- name: InsertHumanInput :exec
+INSERT OR IGNORE INTO human_inputs (ts, session_id, cwd) VALUES (?, ?, ?);
+
+-- name: HumanInputsInRange :many
+SELECT ts, session_id, cwd FROM human_inputs
+WHERE ts >= ? AND ts < ?
+ORDER BY ts;
+
+-- name: CompanyTickTimesInRange :many
+-- Distinct billed tick timestamps of a company, same filter as
+-- CountTicksForCompanyInRange.
+SELECT DISTINCT t.ts FROM ticks t
+JOIN projects p ON p.id = t.project_id
+WHERE p.company_id = ? AND p.paused = 0
+  AND t.ts >= ? AND t.ts < ?
+ORDER BY t.ts;

@@ -110,6 +110,10 @@ type InvoiceGenerateArgs struct {
 	AllowEmpty    bool
 	DiscountCents int64 // flat discount in the company's currency; 0 = none
 	NoCredit      bool  // skip automatic advance-credit drawdown
+	// NoAutoDiscount charges unattended overnight time too. By default an
+	// hourly invoice does not charge ticks after each night's last human
+	// input (invoice.UnattendedOvernight); they are added to the discount.
+	NoAutoDiscount bool
 }
 
 type InvoiceGenerateReply struct {
@@ -128,6 +132,9 @@ type InvoiceGenerateReply struct {
 
 	CreditAppliedCents   int64 // advance credit consumed by this invoice
 	CreditRemainingCents int64 // remaining balance after this invoice
+
+	AutoDiscountCents   int64 // overnight not-charged amount included in the discount
+	AutoDiscountSeconds int64 // tracked seconds that amount covers
 }
 
 type InvoiceAdvanceArgs struct {
@@ -366,6 +373,11 @@ type SetCompanyBillingReply struct{}
 
 type TranscriptImportArgs struct{ FromUnix, ToUnix int64 }
 type TranscriptImportReply struct{ Inserted int }
+
+// HumanInputImport records the person's own prompts in [FromUnix, ToUnix)
+// from the transcripts (no ticks), for nights the live watcher missed.
+type HumanInputImportArgs struct{ FromUnix, ToUnix int64 }
+type HumanInputImportReply struct{ Found int }
 
 type SyncStatusArgs struct{}
 

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/rian/antitimely/internal/domain"
 	"github.com/rian/antitimely/internal/invoice"
 	"github.com/rian/antitimely/internal/rpcapi"
 	"github.com/rian/antitimely/internal/store"
@@ -257,6 +259,18 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 		}
 	}
 
+	// Unattended overnight time is listed but not charged: it joins the
+	// discount, priced with the line item's own rounding.
+	var autoTicks, autoCents int64
+	if co.BillingMode == "hourly" && !args.NoAutoDiscount && ticks > 0 {
+		autoTicks, err = s.unattendedOvernightTicks(ctx, co.ID, from.Unix(), to.Unix())
+		if err != nil {
+			return fmt.Errorf("overnight discount: %w", err)
+		}
+		autoCents = invoice.ComputeLineItem(co.BillingMode, autoTicks, s.TickIntervalSeconds, co.RateCents.Int64).TotalCents
+	}
+	discountCents := args.DiscountCents + autoCents
+
 	if !args.DryRun {
 		if err := s.Q.SeedSenderState(ctx, store.SeedSenderStateParams{
 			SenderKey:         senderKey,
@@ -322,7 +336,7 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	lineTotal := invoice.ComputeLineItem(co.BillingMode, ticks, s.TickIntervalSeconds, co.RateCents.Int64).TotalCents
 	var applied int64
 	if !args.NoCredit {
-		applied = invoice.ApplyCredit(creditRemaining, lineTotal, args.DiscountCents)
+		applied = invoice.ApplyCredit(creditRemaining, lineTotal, discountCents)
 	}
 	if applied == 0 {
 		creditRef = ""
@@ -344,7 +358,7 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 		LineItemLabel: cfg.Invoice.LineItemLabel,
 		Ticks:         ticks,
 		TickSec:       s.TickIntervalSeconds,
-		DiscountCents: args.DiscountCents,
+		DiscountCents: discountCents,
 
 		CreditAppliedCents: applied,
 		CreditAppliedRef:   creditRef,
@@ -377,7 +391,7 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 
 			Kind:               "hourly",
 			CreditAppliedCents: applied,
-			DiscountCents:      args.DiscountCents,
+			DiscountCents:      discountCents,
 		})
 		if err != nil {
 			_ = os.Remove(renderedAt)
@@ -410,6 +424,8 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	reply.BillingMode = co.BillingMode
 	reply.CreditAppliedCents = applied
 	reply.CreditRemainingCents = creditRemaining - applied
+	reply.AutoDiscountCents = autoCents
+	reply.AutoDiscountSeconds = autoTicks * int64(s.TickIntervalSeconds)
 	return nil
 }
 
@@ -626,4 +642,74 @@ func (s *AntitimelyService) InvoiceBalance(args rpcapi.InvoiceBalanceArgs, reply
 		})
 	}
 	return nil
+}
+
+// overnightInputLookbackSec reaches back one day before the period so the
+// night that straddles its start is cut at that night's last input.
+const overnightInputLookbackSec = 24 * 60 * 60
+
+// unattendedOvernightTicks counts the company's billed ticks in [from, to) that
+// invoice.UnattendedOvernight leaves uncharged. Only human inputs whose cwd
+// the current rules attribute to one of this company's projects count: a late
+// prompt for another client says nothing about this company's agents.
+func (s *AntitimelyService) unattendedOvernightTicks(ctx context.Context, companyID, from, to int64) (int64, error) {
+	ticks, err := s.Q.CompanyTickTimesInRange(ctx, store.CompanyTickTimesInRangeParams{
+		CompanyID: sql.NullInt64{Int64: companyID, Valid: true}, Ts: from, Ts_2: to,
+	})
+	if err != nil || len(ticks) == 0 {
+		return 0, err
+	}
+	rows, err := s.Q.HumanInputsInRange(ctx, store.HumanInputsInRangeParams{Ts: from - overnightInputLookbackSec, Ts_2: to})
+	if err != nil {
+		return 0, err
+	}
+	var inputs []int64
+	if snap := s.Cache.Snapshot(); snap != nil && len(rows) > 0 {
+		projects, err := s.Q.ListProjectsWithCompany(ctx)
+		if err != nil {
+			return 0, err
+		}
+		companyOf := map[int64]int64{}
+		for _, p := range projects {
+			if p.CompanyID.Valid {
+				companyOf[p.ID] = p.CompanyID.Int64
+			}
+		}
+		for _, r := range rows {
+			sig := domain.Signal{Source: domain.SourceTranscript, Cwd: r.Cwd, WindowTitle: r.SessionID}
+			pid := domain.MatchRules(sig, snap.Rules)
+			if (pid != nil && companyOf[*pid] == companyID) || (pid == nil && companyParentFolder(r.Cwd, snap.Rules, companyOf) == companyID) {
+				inputs = append(inputs, r.Ts)
+			}
+		}
+	}
+	return int64(len(invoice.UnattendedOvernight(ticks, inputs, time.Local))), nil
+}
+
+// companyParentFolder returns the company whose tracked folders are the only
+// ones beneath cwd, or 0. Codex sessions are often opened on a client's parent
+// folder (~/focaApp/bclouder), which no rule covers because it spans several
+// projects; a prompt there is still that company's. A folder holding several
+// companies' work (~/focaApp) belongs to none.
+func companyParentFolder(cwd string, rules []domain.RuleSpec, companyOf map[int64]int64) int64 {
+	cwd = strings.TrimRight(cwd, "/")
+	if cwd == "" {
+		return 0
+	}
+	var found int64
+	for _, r := range rules {
+		if r.MatchCwdPrefix == nil {
+			continue
+		}
+		prefix := strings.TrimRight(strings.TrimSuffix(*r.MatchCwdPrefix, "*"), "/")
+		if !strings.HasPrefix(prefix+"/", cwd+"/") || prefix == cwd {
+			continue
+		}
+		c := companyOf[r.ProjectID]
+		if c == 0 || (found != 0 && found != c) {
+			return 0
+		}
+		found = c
+	}
+	return found
 }

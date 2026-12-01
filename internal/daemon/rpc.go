@@ -32,6 +32,7 @@ type AntitimelyService struct {
 	StartedAtUnix       int64 // set when the daemon boots; used to report uptime
 	TranscriptRoots     []string
 	TranscriptGraceSec  int
+	CodexRoot           string
 }
 
 // rpcHandlerDeadline bounds any single RPC handler. SQLite on a slow filesystem

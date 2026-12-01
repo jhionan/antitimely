@@ -254,6 +254,7 @@ func Run(cfg Config, schemaSQL string) error {
 		StartedAtUnix:       time.Now().Unix(),
 		TranscriptRoots:     cfg.TranscriptRoots,
 		TranscriptGraceSec:  cfg.TranscriptGraceSec,
+		CodexRoot:           cfg.CodexRoot,
 	}
 	if err := svc.ReloadCache(); err != nil {
 		return fmt.Errorf("initial cache load: %w", err)

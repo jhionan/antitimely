@@ -190,6 +190,7 @@ func invoiceGenerate(args []string) int {
 	allowEmpty := fs.Bool("allow-empty", false, "For hourly mode, allow 0-tick periods")
 	discount := fs.String("discount", "", "Flat discount in the company's currency, e.g. 50 or 50.00")
 	noCredit := fs.Bool("no-credit", false, "Do not apply any outstanding advance credit")
+	noAutoDiscount := fs.Bool("no-auto-discount", false, "Charge unattended overnight time too (by default time after each night's last own input is not charged)")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 64
@@ -200,7 +201,7 @@ func invoiceGenerate(args []string) int {
 		return 64
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: antitimely invoice generate <company> [--from=YYYY-MM-DD[THH:MM:SS]] [--to=YYYY-MM-DD[THH:MM:SS]] [--issue-date=YYYY-MM-DD] [--note=...] [--discount=AMOUNT] [--no-credit] [--dry-run] [--allow-empty]")
+		fmt.Fprintln(os.Stderr, "usage: antitimely invoice generate <company> [--from=YYYY-MM-DD[THH:MM:SS]] [--to=YYYY-MM-DD[THH:MM:SS]] [--issue-date=YYYY-MM-DD] [--note=...] [--discount=AMOUNT] [--no-credit] [--no-auto-discount] [--dry-run] [--allow-empty]")
 		return 64
 	}
 	company := fs.Arg(0)
@@ -221,15 +222,16 @@ func invoiceGenerate(args []string) int {
 	}
 
 	reply, err := invoiceGenerateRPC(rpcapi.InvoiceGenerateArgs{
-		CompanyName:   company,
-		FromUnix:      fromUnix,
-		ToUnix:        toUnix,
-		IssueDateUnix: issueUnix,
-		Note:          *note,
-		DryRun:        *dryRun,
-		AllowEmpty:    *allowEmpty,
-		DiscountCents: discountCents,
-		NoCredit:      *noCredit,
+		CompanyName:    company,
+		FromUnix:       fromUnix,
+		ToUnix:         toUnix,
+		IssueDateUnix:  issueUnix,
+		Note:           *note,
+		DryRun:         *dryRun,
+		AllowEmpty:     *allowEmpty,
+		DiscountCents:  discountCents,
+		NoCredit:       *noCredit,
+		NoAutoDiscount: *noAutoDiscount,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -240,6 +242,11 @@ func invoiceGenerate(args []string) int {
 		tag = " (dry-run)"
 	}
 	fmt.Printf("Generated %s%s — %s\n", reply.Number, tag, reply.PDFPath)
+	if reply.AutoDiscountCents > 0 {
+		fmt.Printf("Overnight not charged: %.2f h (%s), included in the discount\n",
+			float64(reply.AutoDiscountSeconds)/3600,
+			invoice.FormatMoney(reply.AutoDiscountCents, reply.Currency))
+	}
 	if reply.CreditAppliedCents > 0 {
 		fmt.Printf("Advance applied: %s (remaining %s)\n",
 			invoice.FormatMoney(reply.CreditAppliedCents, reply.Currency),

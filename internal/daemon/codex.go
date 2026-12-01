@@ -191,6 +191,17 @@ func (p *Pipeline) collectCodexSignals(ctx context.Context, snap *CacheSnapshot,
 								st.cmdCwd = tail.commandCwd
 							}
 						}
+						if ins := codexHumanInputs(data, &st.codexSub); len(ins) > 0 {
+							cwd := st.cmdCwd
+							if cwd == "" {
+								cwd = st.cwd
+							}
+							recs := make([]humanInput, len(ins))
+							for i, ts := range ins {
+								recs[i] = humanInput{ts: ts, cwd: cwd}
+							}
+							p.recordHumanInputs(ctx, codexSessionID(name), recs)
+						}
 						st.offset += int64(len(data))
 					}
 				}

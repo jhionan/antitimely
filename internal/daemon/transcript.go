@@ -140,6 +140,7 @@ func (p *Pipeline) collectClaudeRoot(ctx context.Context, snap *CacheSnapshot, n
 				st.offset = fi.Size()
 			} else if fi.Size() > st.offset {
 				if data, err := readFrom(path, st.offset); err == nil {
+					p.recordHumanInputs(ctx, strings.TrimSuffix(e.Name(), ".jsonl"), claudeHumanInputs(data))
 					if cwd, newest, ok := parseTranscriptTail(data); ok {
 						if newest > st.lastActivity {
 							st.lastActivity = newest

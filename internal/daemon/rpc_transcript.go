@@ -16,3 +16,11 @@ func (s *AntitimelyService) TranscriptImport(args rpcapi.TranscriptImportArgs, r
 	reply.Inserted = n
 	return nil
 }
+
+// HumanInputImport backfills human inputs (never ticks) so the overnight
+// discount can find each night's last one after the daemon was down.
+func (s *AntitimelyService) HumanInputImport(args rpcapi.HumanInputImportArgs, reply *rpcapi.HumanInputImportReply) error {
+	n, err := importHumanInputs(store.New(s.DB), s.TranscriptRoots, s.CodexRoot, args.FromUnix, args.ToUnix)
+	reply.Found = n
+	return err
+}

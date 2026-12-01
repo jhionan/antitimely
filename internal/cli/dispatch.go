@@ -64,6 +64,8 @@ func Dispatch(args []string) int {
 		return cmdGrantAccessibility(args[1:])
 	case "import-transcripts":
 		return importTranscriptsCmd(args[1:])
+	case "import-inputs":
+		return importInputsCmd(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", args[0])
 		printUsage(os.Stderr)
@@ -82,7 +84,7 @@ Usage:
   antitimely clickup                 task timer and historical allocation RPC commands
   antitimely watch  add app|binary <id>  |  list  |  remove <id>
   antitimely company  add <name>  |  list  |  delete [--force] <name>
-  antitimely invoice  generate <company> [--from=YYYY-MM-DD[THH:MM:SS]] [--to=YYYY-MM-DD[THH:MM:SS]] [--issue-date=YYYY-MM-DD] [--note=...] [--discount=AMOUNT] [--no-credit] [--dry-run] [--allow-empty]
+  antitimely invoice  generate <company> [--from=YYYY-MM-DD[THH:MM:SS]] [--to=YYYY-MM-DD[THH:MM:SS]] [--issue-date=YYYY-MM-DD] [--note=...] [--discount=AMOUNT] [--no-credit] [--no-auto-discount] [--dry-run] [--allow-empty]
                       advance <company> --amount=AMOUNT [--note=...] [--issue-date=YYYY-MM-DD] [--dry-run]
                       balance <company>                (read-only: remaining advance credit)
                       send [--at=YYYY-MM-DD] [--note=...] <company>   (anchor only, no PDF — kept for back-compat)
@@ -96,6 +98,7 @@ Usage:
   antitimely report   [--from=YYYY-MM-DD] [--to=YYYY-MM-DD]
   antitimely summary  [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--project=<name>] [--company=<name>] [--all-authors] [--md|--txt]
   antitimely reset    all  |  ticks   [--yes]
+  antitimely import-inputs --from=DATE[THH:MM:SS] [--to=...]   record own prompts from transcripts (for the overnight discount; no ticks)
   antitimely config   init  |  show  |  path
 `+startupUsage+`
   antitimely debug   windows  |  frontmost  |  idle

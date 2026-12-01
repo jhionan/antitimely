@@ -12,6 +12,7 @@ import (
 
 	"github.com/ledongthuc/pdf"
 
+	"github.com/rian/antitimely/internal/invoice"
 	"github.com/rian/antitimely/internal/rpcapi"
 	"github.com/rian/antitimely/internal/store"
 )
@@ -428,7 +429,7 @@ func TestRPC_InvoiceGenerate_AppliesAdvanceCredit(t *testing.T) {
 
 	var reply rpcapi.InvoiceGenerateReply
 	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate",
-		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder"}, &reply); err != nil {
+		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", NoAutoDiscount: true}, &reply); err != nil {
 		t.Fatal(err)
 	}
 
@@ -462,7 +463,7 @@ func TestRPC_InvoiceGenerate_NoCreditBillsFull(t *testing.T) {
 
 	var reply rpcapi.InvoiceGenerateReply
 	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate",
-		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", NoCredit: true}, &reply); err != nil {
+		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", NoCredit: true, NoAutoDiscount: true}, &reply); err != nil {
 		t.Fatal(err)
 	}
 	if reply.CreditAppliedCents != 0 {
@@ -502,7 +503,7 @@ func TestRPC_InvoiceGenerate_NamesOldestAdvanceWithCreditLeft(t *testing.T) {
 
 	var reply rpcapi.InvoiceGenerateReply
 	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate",
-		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder"}, &reply); err != nil {
+		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", NoAutoDiscount: true}, &reply); err != nil {
 		t.Fatal(err)
 	}
 	if reply.CreditAppliedCents != 100000 {
@@ -536,7 +537,7 @@ func TestRPC_InvoiceGenerate_LeavesNoPDFWhenInsertFails(t *testing.T) {
 
 	var reply rpcapi.InvoiceGenerateReply
 	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate",
-		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder"}, &reply); err == nil {
+		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", NoAutoDiscount: true}, &reply); err == nil {
 		t.Fatal("expected InvoiceGenerate to fail: the insert is rigged to abort")
 	}
 
@@ -579,7 +580,7 @@ func TestRPC_InvoiceGenerate_RendersToTempThenRenames(t *testing.T) {
 
 	var reply rpcapi.InvoiceGenerateReply
 	err := client.Call(rpcapi.ServiceName+".InvoiceGenerate",
-		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder"}, &reply)
+		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", NoAutoDiscount: true}, &reply)
 	if err == nil {
 		t.Fatal("expected the final rename to fail: a directory occupies the destination")
 	}
@@ -1094,7 +1095,7 @@ func TestRPC_InvoiceGenerate_HourlyToAnchorsNextPeriod(t *testing.T) {
 
 	var reply rpcapi.InvoiceGenerateReply
 	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate",
-		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", ToUnix: cutoff, NoCredit: true}, &reply); err != nil {
+		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", ToUnix: cutoff, NoCredit: true, NoAutoDiscount: true}, &reply); err != nil {
 		t.Fatal(err)
 	}
 	if reply.TotalCents != 2500 { // 360 ticks = 0.50 h at 50/h
@@ -1106,5 +1107,146 @@ func TestRPC_InvoiceGenerate_HourlyToAnchorsNextPeriod(t *testing.T) {
 	}
 	if sentAt != cutoff {
 		t.Errorf("sent_at = %d, want the --to cutoff %d so the next period starts there", sentAt, cutoff)
+	}
+}
+
+// companyTicks returns every seeded BClouder tick timestamp.
+func companyTicks(t *testing.T, db *sql.DB) []int64 {
+	t.Helper()
+	rows, err := db.Query(`SELECT DISTINCT ts FROM ticks ORDER BY ts`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var ts int64
+		if err := rows.Scan(&ts); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, ts)
+	}
+	return out
+}
+
+func invoiceDiscount(t *testing.T, db *sql.DB, id int64) int64 {
+	t.Helper()
+	var d int64
+	if err := db.QueryRow(`SELECT discount_cents FROM invoices WHERE id=?`, id).Scan(&d); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// Unattended overnight agent time is tracked but not charged (agreed
+// 2026-12-01). With no recorded inputs every night falls back to 00:00-07:00.
+func TestRPC_InvoiceGenerate_AutoOvernightDiscount(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 120.0)
+
+	night := invoice.UnattendedOvernight(companyTicks(t, db), nil, time.Local)
+	want := invoice.ComputeLineItem("hourly", int64(len(night)), 5, 5000).TotalCents
+	if want == 0 {
+		t.Fatal("test setup: seeded ticks should cover at least one night")
+	}
+	var reply rpcapi.InvoiceGenerateReply
+	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate",
+		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", NoCredit: true}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.AutoDiscountCents != want || invoiceDiscount(t, db, reply.InvoiceID) != want {
+		t.Errorf("auto discount = %d (stored %d), want %d", reply.AutoDiscountCents, invoiceDiscount(t, db, reply.InvoiceID), want)
+	}
+	if reply.TotalCents != 600000-want {
+		t.Errorf("TotalCents = %d, want %d", reply.TotalCents, 600000-want)
+	}
+}
+
+// Only inputs in the company's own folders move its nights' cuts; a late
+// prompt in another client's folder says nothing about this company's agents.
+func TestRPC_InvoiceGenerate_AutoDiscountUsesTheCompanysInputs(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 120.0)
+	if err := client.Call(rpcapi.ServiceName+".RuleAdd",
+		rpcapi.RuleAddArgs{ProjectName: "BClouder-work", Priority: 100, MatchCWDPrefix: "/w/bc"}, &rpcapi.RuleAddReply{}); err != nil {
+		t.Fatal(err)
+	}
+	ticks := companyTicks(t, db)
+	// Pick the second night in the seeded range: the company's last input at
+	// 01:30, and a prompt for someone else at 04:00.
+	d := time.Unix(ticks[0], 0).Local().AddDate(0, 0, 2)
+	mine := time.Date(d.Year(), d.Month(), d.Day(), 1, 30, 0, 0, time.Local).Unix()
+	other := time.Date(d.Year(), d.Month(), d.Day(), 4, 0, 0, 0, time.Local).Unix()
+	if _, err := db.Exec(`INSERT INTO human_inputs (ts, session_id, cwd) VALUES (?, 's1', '/w/bc/daas'), (?, 's2', '/elsewhere')`, mine, other); err != nil {
+		t.Fatal(err)
+	}
+	night := invoice.UnattendedOvernight(ticks, []int64{mine}, time.Local)
+	want := invoice.ComputeLineItem("hourly", int64(len(night)), 5, 5000).TotalCents
+
+	var reply rpcapi.InvoiceGenerateReply
+	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate",
+		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", NoCredit: true}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.AutoDiscountCents != want {
+		t.Errorf("auto discount = %d, want %d (cut at the company's 01:30 input, ignoring the 04:00 one)", reply.AutoDiscountCents, want)
+	}
+}
+
+// --no-auto-discount charges every tracked tick; a manual --discount still applies.
+func TestRPC_InvoiceGenerate_NoAutoDiscount(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 120.0)
+	var reply rpcapi.InvoiceGenerateReply
+	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate",
+		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", NoCredit: true, NoAutoDiscount: true, DiscountCents: 1000}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.AutoDiscountCents != 0 || invoiceDiscount(t, db, reply.InvoiceID) != 1000 || reply.TotalCents != 599000 {
+		t.Errorf("auto=%d stored=%d total=%d, want 0/1000/599000", reply.AutoDiscountCents, invoiceDiscount(t, db, reply.InvoiceID), reply.TotalCents)
+	}
+}
+
+// Codex sessions are often opened on a client's parent folder, which no rule
+// covers (it spans several of the company's projects). A prompt there is still
+// the company's when every tracked folder beneath it belongs to that company.
+// 2026-11-24: the last BClouder prompts (23:08, 23:11) were at ~/focaApp/bclouder.
+func TestRPC_InvoiceGenerate_AutoDiscountCountsCompanyParentFolder(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 120.0)
+	for _, prefix := range []string{"/w/bc/daas", "/w/bc/rumo"} {
+		if err := client.Call(rpcapi.ServiceName+".RuleAdd",
+			rpcapi.RuleAddArgs{ProjectName: "BClouder-work", Priority: 100, MatchCWDPrefix: prefix}, &rpcapi.RuleAddReply{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Another company's folder under the shared root /w makes /w ambiguous.
+	if err := client.Call(rpcapi.ServiceName+".CompanyAdd", rpcapi.CompanyAddArgs{Name: "Other"}, &rpcapi.CompanyAddReply{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects (name, company_id, paused, created_at) SELECT 'Other-work', id, 0, 1 FROM companies WHERE name='Other'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Call(rpcapi.ServiceName+".RuleAdd",
+		rpcapi.RuleAddArgs{ProjectName: "Other-work", Priority: 100, MatchCWDPrefix: "/w/other"}, &rpcapi.RuleAddReply{}); err != nil {
+		t.Fatal(err)
+	}
+	ticks := companyTicks(t, db)
+	d := time.Unix(ticks[0], 0).Local().AddDate(0, 0, 2)
+	parent := time.Date(d.Year(), d.Month(), d.Day(), 1, 30, 0, 0, time.Local).Unix()
+	shared := time.Date(d.Year(), d.Month(), d.Day(), 4, 0, 0, 0, time.Local).Unix()
+	if _, err := db.Exec(`INSERT INTO human_inputs (ts, session_id, cwd) VALUES (?, 'c1', '/w/bc'), (?, 'c2', '/w')`, parent, shared); err != nil {
+		t.Fatal(err)
+	}
+	night := invoice.UnattendedOvernight(ticks, []int64{parent}, time.Local)
+	want := invoice.ComputeLineItem("hourly", int64(len(night)), 5, 5000).TotalCents
+
+	var reply rpcapi.InvoiceGenerateReply
+	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate",
+		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", NoCredit: true}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.AutoDiscountCents != want {
+		t.Errorf("auto discount = %d, want %d (the /w/bc prompt counts, the shared /w one does not)", reply.AutoDiscountCents, want)
 	}
 }

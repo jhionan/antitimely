@@ -103,3 +103,14 @@ CREATE TABLE IF NOT EXISTS sender_state (
     sender_key            TEXT PRIMARY KEY,
     next_invoice_number   INTEGER NOT NULL
 ) STRICT;
+
+-- The person's own prompts (human turns, not agent-to-agent traffic), recorded
+-- by the transcript watchers. Invoices cut each night's not-charged overnight
+-- window at the last one (see invoice.UnattendedOvernight).
+CREATE TABLE IF NOT EXISTS human_inputs (
+    ts          INTEGER NOT NULL,
+    session_id  TEXT NOT NULL,
+    cwd         TEXT NOT NULL,
+    PRIMARY KEY (session_id, ts)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_human_inputs_ts ON human_inputs(ts);
