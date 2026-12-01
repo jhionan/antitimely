@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/rpc"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/rian/antitimely/internal/rpcapi"
@@ -178,7 +179,69 @@ func localDayKey(now time.Time) int {
 	return y*10000 + int(m)*100 + d
 }
 
+// liveFrame draws visible body lines then the footer over the previous frame
+// (home, overwrite, clear each line's tail, clear below). Overwriting rather
+// than clearing first is what keeps a once-a-second redraw from flickering.
+// The footer gets no trailing newline: on the last row that would scroll.
+func liveFrame(visible []string, footer string) string {
+	var b strings.Builder
+	b.WriteString(ansiHome)
+	for _, l := range visible {
+		b.WriteString(l + ansiClearEOL + "\n")
+	}
+	b.WriteString(ansiClearEOL + "\n" + footer + ansiClearEOL + ansiClearBelow)
+	return b.String()
+}
+
+// viewport returns the rows-tall window of lines starting at offset, with the
+// offset clamped so the window never runs past either end (content that fits
+// always shows from the top).
+func viewport(lines []string, rows, offset int) ([]string, int) {
+	if rows <= 0 {
+		return nil, 0
+	}
+	maxOff := max(len(lines)-rows, 0)
+	offset = min(max(offset, 0), maxOff)
+	end := min(offset+rows, len(lines))
+	return lines[offset:end], offset
+}
+
+// scrollOffset applies one key to offset; page is the visible body height and
+// maxOff the last valid offset.
+func scrollOffset(offset int, k termKey, page, maxOff int) int {
+	maxOff = max(maxOff, 0)
+	page = max(page, 1)
+	switch k {
+	case keyUp:
+		offset--
+	case keyDown:
+		offset++
+	case keyPageUp:
+		offset -= page
+	case keyPageDown:
+		offset += page
+	case keyHome:
+		offset = 0
+	case keyEnd:
+		offset = maxOff
+	}
+	return min(max(offset, 0), maxOff)
+}
+
+// scrollInfo describes which body lines (1-based, inclusive) are on screen.
+type scrollInfo struct{ first, last, total int }
+
+// footerLine is the live-mode footer. It advertises scrolling only when the
+// body does not fit, and then says which lines are showing.
+func footerLine(now time.Time, info scrollInfo) string {
+	scroll := ""
+	if info.total > info.last-info.first+1 {
+		scroll = fmt.Sprintf("scroll: ↑↓ arrows, PgUp/PgDn · lines %d-%d/%d · ", info.first, info.last, info.total)
+	}
+	return fmt.Sprintf("live · every 5s · %sEsc to exit · %s", scroll, now.Format("15:04:05"))
+}
+
 // renderFooter writes the live-mode footer line.
-func renderFooter(w io.Writer, now time.Time) {
-	fmt.Fprintf(w, "\nlive · every 5s · Esc to exit · %s\n", now.Format("15:04:05"))
+func renderFooter(w io.Writer, now time.Time, info scrollInfo) {
+	fmt.Fprintf(w, "\n%s\n", footerLine(now, info))
 }

@@ -103,7 +103,7 @@ func TestRenderWarningRecommendsRestartNotRebuild(t *testing.T) {
 
 func TestRenderFooter(t *testing.T) {
 	var buf bytes.Buffer
-	renderFooter(&buf, time.Date(2026, 6, 25, 20, 36, 1, 0, time.Local))
+	renderFooter(&buf, time.Date(2026, 6, 25, 20, 36, 1, 0, time.Local), scrollInfo{first: 1, last: 5, total: 5})
 	out := buf.String()
 	for _, want := range []string{"live", "every 5s", "Esc to exit", "20:36:01"} {
 		if !strings.Contains(out, want) {

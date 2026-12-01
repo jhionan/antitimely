@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -11,8 +12,11 @@ type termState struct {
 	orig *unix.Termios
 }
 
+// vtimeBase is the idle read timeout in deciseconds (liveKeyWait).
+const vtimeBase = uint8(liveKeyWait / (100 * time.Millisecond))
+
 // enterCbreak switches stdin to cbreak mode (non-canonical, no echo, ISIG kept,
-// VMIN=0/VTIME=50 → reads block up to 5s).
+// VMIN=0/VTIME=vtimeBase → reads block up to 1s).
 func enterCbreak() (*termState, error) {
 	return enterCbreakFd(int(os.Stdin.Fd()))
 }
@@ -25,7 +29,7 @@ func enterCbreakFd(fd int) (*termState, error) {
 	raw := *orig
 	raw.Lflag &^= unix.ICANON | unix.ECHO // keep ISIG so Ctrl-C still signals
 	raw.Cc[unix.VMIN] = 0
-	raw.Cc[unix.VTIME] = 50 // 5.0s
+	raw.Cc[unix.VTIME] = vtimeBase
 	if err := unix.IoctlSetTermios(fd, unix.TIOCSETA, &raw); err != nil {
 		return nil, err
 	}
@@ -44,44 +48,47 @@ func (s *termState) setVTime(d uint8) {
 	_ = unix.IoctlSetTermios(s.fd, unix.TIOCSETA, t)
 }
 
-// readEvent does one timed read. With VMIN=0/VTIME=50 it returns after a
-// keypress or after 5s. A lone 0x1b is disambiguated from an escape sequence
-// (arrow keys, focus events, etc.) with a short follow-up read: only a truly
-// isolated ESC counts as the Esc key. Any sequence is fully drained so its
-// tail cannot leak into the next read and be misread as another ESC.
-func (s *termState) readEvent() statusEvent {
-	var b [32]byte
+// readKeys does one timed read and returns the keys in it (nil on timeout).
+// A lone 0x1b is disambiguated from an escape sequence (arrow keys, focus
+// events, etc.) with a short follow-up read: only a truly isolated ESC counts
+// as the Esc key. The window is 0.2s rather than 0.1s to tolerate sequences
+// fragmented by latency (tmux/ssh) — those were closing the view on their own.
+// A sequence split across reads is completed with one more short read, so its
+// tail cannot be misread as a fresh ESC.
+func (s *termState) readKeys() []termKey {
+	var b [256]byte
 	n, _ := unix.Read(s.fd, b[:])
 	if n <= 0 {
-		return evtTimeout
+		return nil
 	}
-	if b[0] != 0x1b {
-		return evtOther
+	buf := append([]byte(nil), b[:n]...)
+	defer s.setVTime(vtimeBase)
+	if n == 1 && buf[0] == 0x1b {
+		s.setVTime(2)
+		n2, _ := unix.Read(s.fd, b[:])
+		if n2 <= 0 {
+			return []termKey{keyEsc}
+		}
+		buf = append(buf, b[:n2]...)
 	}
-	if n > 1 {
-		return evtOther // Esc followed by more bytes in one read = sequence
-	}
-	// Lone Esc byte: a real sequence's tail is already in the OS buffer, so a
-	// 0.2s read returns it; a bare Esc keypress times out empty. The window is
-	// wider than the original 0.1s to tolerate sequences fragmented by latency
-	// (tmux/ssh) — those were closing the view on their own.
-	s.setVTime(2)
-	n2, _ := unix.Read(s.fd, b[:])
-	if n2 == 0 {
-		s.setVTime(50)
-		return evtEsc
-	}
-	// It is an escape sequence, not the Esc key. Drain any remaining tail bytes
-	// (CSI/SS3 parameters + final byte) before returning so nothing lingers.
-	for {
+	keys, rest := parseKeysRest(buf)
+	if len(rest) > 0 {
 		s.setVTime(1)
-		m, _ := unix.Read(s.fd, b[:])
-		if m <= 0 {
-			break
+		if m, _ := unix.Read(s.fd, b[:]); m > 0 {
+			more, _ := parseKeysRest(append(rest, b[:m]...))
+			keys = append(keys, more...)
 		}
 	}
-	s.setVTime(50)
-	return evtOther
+	return keys
+}
+
+// termRows reports the terminal height for fd, or 24 when it cannot be read.
+func termRows(fd uintptr) int {
+	ws, err := unix.IoctlGetWinsize(int(fd), unix.TIOCGWINSZ)
+	if err != nil || ws.Row == 0 {
+		return 24
+	}
+	return int(ws.Row)
 }
 
 // restore drains any pending input (e.g. an escape-sequence tail) then puts the
