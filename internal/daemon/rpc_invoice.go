@@ -232,6 +232,13 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	if from.IsZero() && co.BillingMode == "hourly" {
 		from = time.Unix(co.CreatedAt, 0).Local()
 	}
+	// The anchor (sent_at) is where the next hourly period starts. With an
+	// explicit --to it must be that cutoff: anchoring at the generation
+	// instant would drop any work logged between the two from both invoices.
+	anchor := now.Unix()
+	if co.BillingMode == "hourly" && args.ToUnix > 0 {
+		anchor = to.Unix()
+	}
 
 	var ticks int64
 	if co.BillingMode == "hourly" {
@@ -359,7 +366,7 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	if !args.DryRun {
 		id, err := qtx.InsertInvoiceFull(ctx, store.InsertInvoiceFullParams{
 			CompanyID:  co.ID,
-			SentAt:     now.Unix(),
+			SentAt:     anchor,
 			Note:       args.Note,
 			CreatedAt:  time.Now().Unix(),
 			Number:     sql.NullString{String: number, Valid: true},

@@ -136,6 +136,7 @@ func pipelineConfigFor(cfg Config) PipelineConfig {
 		OpencodeDB:           cfg.OpencodeDB,
 		CodexRoot:            cfg.CodexRoot,
 		TickBudget:           tickBudget,
+		TickIntervalSec:      cfg.IntervalSeconds,
 	}
 }
 

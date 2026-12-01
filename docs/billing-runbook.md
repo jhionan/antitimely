@@ -26,7 +26,7 @@ atl invoice generate BClouder
 ```
 
 - Only `invoice generate` renders a numbered PDF and closes the period. The menu's Send invoice and `invoice send` record a cutoff only.
-- Flags must precede the company name. Capture explicit `--from`/`--to` bounds if supplied; otherwise the window runs from the previous non-advance anchor to generation time.
+- Flags must precede the company name. Capture explicit `--from`/`--to` bounds if supplied; otherwise the window runs from the previous non-advance anchor to generation time. `--from`/`--to` accept a local date (`2026-12-01`, midnight) or date-time (`2026-12-01T10:27:35`). For hourly billing an explicit `--to` also becomes the invoice's anchor (`sent_at`), so the next period starts exactly there. To reissue an invoice under the same number: back it up, `atl invoice delete <id>`, set `sender_state.next_invoice_number` back, and regenerate with `--to=<original cutoff>`.
 - Output: `~/Documents/Espanha/Autonomo/Invoices/ES-XXXX.pdf`.
 - Preserve the number, exact bounds, tick interval, rate, subtotal, discount and credit applied. Compare hours to the Subtotal, not Amount Due: advance credit can make a correct invoice's Amount Due zero.
 - An unnumbered row can be a legitimate historical cutoff. Investigate an accidental anchor; do not automatically delete unnumbered invoices.

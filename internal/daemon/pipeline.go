@@ -58,6 +58,36 @@ type PipelineConfig struct {
 	// seconds outright (a stall on 2026-08-24 recorded 2 ticks in 6 minutes
 	// and left nothing in the log to explain it). Zero disables the report.
 	TickBudget time.Duration
+	// TickIntervalSec is the poll interval in seconds. When set, a gap of
+	// two or more intervals since the previous tick (a slow tick made
+	// time.Ticker drop fires) is filled for the work seen on both sides of
+	// it; see catchUpSlots. Zero disables catch-up.
+	TickIntervalSec int
+}
+
+// maxCatchUpSlots caps how many skipped slots one tick may fill. Slow ticks
+// overrun by seconds (osascript's 4s timeout plus a slow ps measured ~10-12s
+// on 2026-11-30); a longer gap is a sleep/wake or a real stall, where nothing
+// vouches for the missing time.
+const maxCatchUpSlots = 5
+
+// catchUpSlots returns the slot timestamps skipped between the previous tick
+// and now, or nil when there is no gap, no previous tick, or the gap exceeds
+// maxCatchUpSlots. A gap under two intervals is ticker jitter, not a lost slot.
+func catchUpSlots(prev, now int64, intervalSec int) []int64 {
+	if intervalSec <= 0 || prev <= 0 {
+		return nil
+	}
+	iv := int64(intervalSec)
+	gap := now - prev
+	if gap < 2*iv || gap > iv*int64(maxCatchUpSlots+1) {
+		return nil
+	}
+	var out []int64
+	for ts := prev + iv; ts <= now-iv; ts += iv {
+		out = append(out, ts)
+	}
+	return out
 }
 
 // tickPhases records how long each stage of one tick took. Every stage is a
@@ -226,6 +256,11 @@ type Pipeline struct {
 	// reason: daemon.err is append-only.
 	slowTickRetryAt    int64
 	slowTickBackoffSec int64
+	// lastTickTs is the previous RunTick's timestamp and lastTicked the
+	// observations it wrote ticks for (obs id -> project), the continuity
+	// evidence slot catch-up needs. See catchUpSlots.
+	lastTickTs int64
+	lastTicked map[int64]sql.NullInt64
 	// dbStats reads the connection pool's counters for the slow-tick report.
 	// Nil (tests) leaves conn-wait at zero.
 	dbStats func() sql.DBStats
@@ -287,6 +322,15 @@ func (p *Pipeline) RunTick(ctx context.Context, now int64) error {
 	var ph tickPhases
 	tickStart := time.Now()
 	defer func() { p.reportSlowTick(ph, time.Since(tickStart), now) }()
+
+	// Slot catch-up: a tick that overran the interval made time.Ticker drop
+	// the next fire, so those slots were never written. Work that ticks on
+	// both sides of the gap is credited for it below. Bookkeeping is reset
+	// here, before any early return, so an empty tick breaks continuity.
+	catchUp := catchUpSlots(p.lastTickTs, now, p.cfg.TickIntervalSec)
+	prevTicked := p.lastTicked
+	p.lastTickTs = now
+	p.lastTicked = map[int64]sql.NullInt64{}
 
 	snap := p.cache.Snapshot()
 	// Snapshot is swapped wholesale on every ReloadCache, so a pointer
@@ -500,6 +544,20 @@ func (p *Pipeline) RunTick(ctx context.Context, now int64) error {
 		if err != nil {
 			log.Printf("insert tick: %v", err)
 			continue
+		}
+		p.lastTicked[obsID] = projectID
+		if _, seen := prevTicked[obsID]; seen {
+			for _, ts := range catchUp {
+				stmtStart = time.Now()
+				err := p.q.InsertTick(ctx, store.InsertTickParams{
+					Ts: ts, ObservationID: obsID, ProjectID: projectID,
+				})
+				ph.timeStmt(stmtStart)
+				if err != nil {
+					log.Printf("insert catch-up tick: %v", err)
+					break
+				}
+			}
 		}
 		if pid != nil {
 			tickedThisTick[*pid] = true

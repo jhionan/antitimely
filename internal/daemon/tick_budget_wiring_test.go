@@ -71,3 +71,11 @@ func TestPipelineConfigDerivesAutoDisarmFromTheInterval(t *testing.T) {
 		t.Errorf("AutoDisarmAgentTicks = %d, want the 12-tick fallback", pc.AutoDisarmAgentTicks)
 	}
 }
+
+// Slot catch-up is off when TickIntervalSec is zero, so this wiring is the only
+// thing keeping it live in production.
+func TestPipelineConfigEnablesSlotCatchUpAtThePollInterval(t *testing.T) {
+	if pc := pipelineConfigFor(Config{IntervalSeconds: 5}); pc.TickIntervalSec != 5 {
+		t.Errorf("TickIntervalSec = %d, want 5", pc.TickIntervalSec)
+	}
+}

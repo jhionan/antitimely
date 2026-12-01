@@ -1078,3 +1078,33 @@ func TestRPC_InvoiceList_LegacyRowHasZeroValues(t *testing.T) {
 		t.Errorf("Note = %q, want %q", item.Note, "May anchor")
 	}
 }
+
+// An hourly invoice generated with an explicit --to must anchor the next
+// period at that cutoff, not at the generation instant: otherwise work logged
+// between the cutoff and generation lands in neither invoice. A reissue that
+// reuses the original cutoff depends on this.
+func TestRPC_InvoiceGenerate_HourlyToAnchorsNextPeriod(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 10.0)
+	var createdAt int64
+	if err := db.QueryRow(`SELECT created_at FROM companies WHERE name='BClouder'`).Scan(&createdAt); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := createdAt + 5 + 360*5 // half the 720 ticks
+
+	var reply rpcapi.InvoiceGenerateReply
+	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate",
+		rpcapi.InvoiceGenerateArgs{CompanyName: "BClouder", ToUnix: cutoff, NoCredit: true}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.TotalCents != 2500 { // 360 ticks = 0.50 h at 50/h
+		t.Errorf("TotalCents = %d, want 2500 (only ticks before the cutoff)", reply.TotalCents)
+	}
+	var sentAt int64
+	if err := db.QueryRow(`SELECT sent_at FROM invoices WHERE id=?`, reply.InvoiceID).Scan(&sentAt); err != nil {
+		t.Fatal(err)
+	}
+	if sentAt != cutoff {
+		t.Errorf("sent_at = %d, want the --to cutoff %d so the next period starts there", sentAt, cutoff)
+	}
+}

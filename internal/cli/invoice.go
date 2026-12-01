@@ -182,8 +182,8 @@ func invoiceDelete(args []string) int {
 
 func invoiceGenerate(args []string) int {
 	fs := flag.NewFlagSet("invoice generate", flag.ExitOnError)
-	from := fs.String("from", "", "Period start: YYYY-MM-DD (defaults per billing mode)")
-	to := fs.String("to", "", "Period end: YYYY-MM-DD (defaults per billing mode)")
+	from := fs.String("from", "", "Period start: YYYY-MM-DD or local YYYY-MM-DDTHH:MM:SS (defaults per billing mode)")
+	to := fs.String("to", "", "Period end (exclusive): YYYY-MM-DD or local YYYY-MM-DDTHH:MM:SS; for hourly billing it also becomes the next period's start (defaults per billing mode)")
 	issueDate := fs.String("issue-date", "", "Date on the invoice: YYYY-MM-DD (default: today)")
 	note := fs.String("note", "", "Stored in invoices.note (not printed on PDF)")
 	dryRun := fs.Bool("dry-run", false, "Render PDF to a temp file without DB writes")
@@ -200,7 +200,7 @@ func invoiceGenerate(args []string) int {
 		return 64
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: antitimely invoice generate <company> [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--issue-date=YYYY-MM-DD] [--note=...] [--discount=AMOUNT] [--no-credit] [--dry-run] [--allow-empty]")
+		fmt.Fprintln(os.Stderr, "usage: antitimely invoice generate <company> [--from=YYYY-MM-DD[THH:MM:SS]] [--to=YYYY-MM-DD[THH:MM:SS]] [--issue-date=YYYY-MM-DD] [--note=...] [--discount=AMOUNT] [--no-credit] [--dry-run] [--allow-empty]")
 		return 64
 	}
 	company := fs.Arg(0)
@@ -417,15 +417,24 @@ func parseMoneyCents(s string) (int64, error) {
 	return int64(math.Round(f * 100)), nil
 }
 
+// parseOptionalDate parses a local date (YYYY-MM-DD, midnight) or a local
+// date-time (YYYY-MM-DDTHH:MM[:SS]). The time forms let a billing window end
+// mid-day, e.g. when an invoice is reissued with its original cutoff.
 func parseOptionalDate(s string) (int64, error) {
 	if s == "" {
 		return 0, nil
 	}
-	t, err := time.ParseInLocation("2006-01-02", s, time.Local)
-	if err != nil {
-		return 0, err
+	var firstErr error
+	for _, layout := range []string{"2006-01-02", "2006-01-02T15:04:05", "2006-01-02T15:04"} {
+		t, err := time.ParseInLocation(layout, s, time.Local)
+		if err == nil {
+			return t.Unix(), nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
 	}
-	return t.Unix(), nil
+	return 0, firstErr
 }
 
 func invoiceSetup(args []string) int {
