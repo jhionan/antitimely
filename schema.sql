@@ -91,7 +91,10 @@ CREATE TABLE IF NOT EXISTS invoices (
     kind                  TEXT NOT NULL DEFAULT 'hourly'
                             CHECK (kind IN ('hourly','advance')),
     credit_applied_cents  INTEGER NOT NULL DEFAULT 0,
-    discount_cents        INTEGER NOT NULL DEFAULT 0
+    discount_cents        INTEGER NOT NULL DEFAULT 0,
+    -- 1 unit of the company currency = fx_rate units of invoices.currency;
+    -- NULL when the invoice is in the company's own currency.
+    fx_rate               TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_invoices_company_sent ON invoices(company_id, sent_at DESC);
 

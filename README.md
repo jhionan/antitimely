@@ -122,6 +122,10 @@ atl report --from=2026-05-13 --to=2026-05-21
 # Bill the unbilled hours: renders a numbered PDF and starts the next billing cycle
 atl invoice generate --dry-run BClouder   # preview first
 atl invoice generate BClouder
+
+# Same invoice in another currency (the company keeps its own currency and rate)
+atl invoice generate --currency=USD --amount-due=4692 BClouder   # the client gave the converted total
+atl invoice generate --currency=USD --fx=0.7028 BClouder         # you have the bank's rate
 ```
 
 ## How it works
@@ -374,7 +378,7 @@ Precedence: defaults → config file → CLI flags on `atl daemon`.
 | `atl watch add app\|binary <id>` | allowlist a program |
 | `atl watch list\|remove` | … |
 | `atl rules list\|delete <id>` | manage match rules |
-| `atl invoice generate <company> [--from --to --issue-date --note --discount --no-credit --dry-run]` | number and render an invoice PDF for the unbilled, deduped hours, applying any advance credit, and close the billing period |
+| `atl invoice generate <company> [--from --to --issue-date --note --discount --currency --fx --amount-due --no-credit --no-auto-discount --dry-run]` | number and render an invoice PDF for the unbilled, deduped hours, applying any advance credit, and close the billing period. `--currency` with `--fx` (1 unit of the company currency = RATE) or `--amount-due` (exact converted total) issues it in another currency, paid into that currency's `bank_accounts` entry; a non-EUR PDF is named `<number>-<CUR>.pdf` |
 | `atl invoice advance <company> --amount=N` | record a client prepayment; later invoices draw it down |
 | `atl invoice balance <company>` | remaining advance credit |
 | `atl invoice send [--at=<date>] [--note=<...>] <company>` | record an invoice cutoff **only** (no PDF, no number) |

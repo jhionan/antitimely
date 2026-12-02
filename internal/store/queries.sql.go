@@ -510,13 +510,29 @@ SELECT id, company_id, sent_at, note, created_at, number, pdf_path,
 FROM invoices WHERE id = ?
 `
 
+type GetInvoiceByIDRow struct {
+	ID                 int64
+	CompanyID          int64
+	SentAt             int64
+	Note               string
+	CreatedAt          int64
+	Number             sql.NullString
+	PdfPath            sql.NullString
+	TotalCents         sql.NullInt64
+	Currency           sql.NullString
+	SenderKey          sql.NullString
+	Kind               string
+	CreditAppliedCents int64
+	DiscountCents      int64
+}
+
 // Used by the InvoiceDelete guard: an invoice that is kind='advance' or has
 // drawn down credit (credit_applied_cents > 0) must not be deleted without
 // --force, since the balance is derived from these rows and the client's PDF
 // already reflects the credit as consumed.
-func (q *Queries) GetInvoiceByID(ctx context.Context, id int64) (Invoice, error) {
+func (q *Queries) GetInvoiceByID(ctx context.Context, id int64) (GetInvoiceByIDRow, error) {
 	row := q.db.QueryRowContext(ctx, getInvoiceByID, id)
-	var i Invoice
+	var i GetInvoiceByIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.CompanyID,
@@ -642,8 +658,8 @@ const insertInvoiceFull = `-- name: InsertInvoiceFull :one
 INSERT INTO invoices (
     company_id, sent_at, note, created_at,
     number, pdf_path, total_cents, currency, sender_key,
-    kind, credit_applied_cents, discount_cents
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    kind, credit_applied_cents, discount_cents, fx_rate
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING id
 `
 
@@ -660,6 +676,7 @@ type InsertInvoiceFullParams struct {
 	Kind               string
 	CreditAppliedCents int64
 	DiscountCents      int64
+	FxRate             sql.NullString
 }
 
 func (q *Queries) InsertInvoiceFull(ctx context.Context, arg InsertInvoiceFullParams) (int64, error) {
@@ -676,6 +693,7 @@ func (q *Queries) InsertInvoiceFull(ctx context.Context, arg InsertInvoiceFullPa
 		arg.Kind,
 		arg.CreditAppliedCents,
 		arg.DiscountCents,
+		arg.FxRate,
 	)
 	var id int64
 	err := row.Scan(&id)

@@ -93,6 +93,7 @@ var invoiceCreditMigrations = []string{
 	"ALTER TABLE invoices ADD COLUMN kind TEXT NOT NULL DEFAULT 'hourly' CHECK (kind IN ('hourly','advance'))",
 	"ALTER TABLE invoices ADD COLUMN credit_applied_cents INTEGER NOT NULL DEFAULT 0",
 	"ALTER TABLE invoices ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0",
+	"ALTER TABLE invoices ADD COLUMN fx_rate TEXT",
 }
 
 // Run boots the daemon and blocks until SIGINT/SIGTERM.

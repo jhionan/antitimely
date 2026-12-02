@@ -312,8 +312,8 @@ RETURNING next_invoice_number - 1 AS allocated;
 INSERT INTO invoices (
     company_id, sent_at, note, created_at,
     number, pdf_path, total_cents, currency, sender_key,
-    kind, credit_applied_cents, discount_cents
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    kind, credit_applied_cents, discount_cents, fx_rate
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING id;
 
 -- name: MaxTickTs :one

@@ -65,3 +65,33 @@ func TestInvoiceCreditMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrate_AddsInvoiceFxRate(t *testing.T) {
+	db, err := sql.Open("sqlite", "file::memory:?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(preCreditSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO companies (id, name) VALUES (1, 'BClouder');
+		INSERT INTO invoices (id, company_id, sent_at, created_at, number, total_cents)
+		VALUES (1, 1, 100, 100, 'ES-0006', 537700);`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // idempotent: a second run must not fail
+		for _, q := range invoiceCreditMigrations {
+			if _, err := db.Exec(q); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				t.Fatalf("migrate %q: %v", q, err)
+			}
+		}
+	}
+	var fx sql.NullString
+	if err := db.QueryRow(`SELECT fx_rate FROM invoices WHERE id = 1`).Scan(&fx); err != nil {
+		t.Fatal(err)
+	}
+	if fx.Valid {
+		t.Fatalf("existing invoice fx_rate = %q, want NULL", fx.String)
+	}
+}

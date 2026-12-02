@@ -114,6 +114,14 @@ type InvoiceGenerateArgs struct {
 	// hourly invoice does not charge ticks after each night's last human
 	// input (invoice.UnattendedOvernight); they are added to the discount.
 	NoAutoDiscount bool
+
+	// Currency, when set and different from the company's, issues the
+	// invoice in that currency. Exactly one of FxRate (decimal text: 1 unit
+	// of the company currency = FxRate units of Currency) or AmountDueCents
+	// (the converted amount due, exchange rate derived) must accompany it.
+	Currency       string
+	FxRate         string
+	AmountDueCents int64
 }
 
 type InvoiceGenerateReply struct {
@@ -135,6 +143,13 @@ type InvoiceGenerateReply struct {
 
 	AutoDiscountCents   int64 // overnight not-charged amount included in the discount
 	AutoDiscountSeconds int64 // tracked seconds that amount covers
+
+	RateCents    int64  // unit rate printed on the invoice, in Currency
+	BaseCurrency string // the company's own currency
+	FxRate       string // exchange rate used; "" when not converted
+	// BaseCreditRemainingCents is advance credit in BaseCurrency that a
+	// converted invoice left untouched (credit is kept per currency).
+	BaseCreditRemainingCents int64
 }
 
 type InvoiceAdvanceArgs struct {

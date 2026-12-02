@@ -43,6 +43,7 @@ type Invoice struct {
 	Kind               string
 	CreditAppliedCents int64
 	DiscountCents      int64
+	FxRate             sql.NullString
 }
 
 type Observation struct {

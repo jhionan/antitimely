@@ -59,6 +59,10 @@ senders:
         title: "Wise CAD"
         fields:
           - { label: "Account", value: "1234567" }
+      USD:
+        title: "Revolut USD"
+        fields:
+          - { label: "IBAN", value: "ES57" }
 
 invoice:
   output_dir: "%s"
@@ -574,7 +578,7 @@ func TestRPC_InvoiceGenerate_RendersToTempThenRenames(t *testing.T) {
 	outDir := seedHourlyCompanyWithTicks(t, client, db, 120.0)
 
 	senderDir := filepath.Join(outDir, "br")
-	if err := os.MkdirAll(filepath.Join(senderDir, "ES-0008.pdf"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(senderDir, "ES-0008-CAD.pdf"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1248,5 +1252,171 @@ func TestRPC_InvoiceGenerate_AutoDiscountCountsCompanyParentFolder(t *testing.T)
 	}
 	if reply.AutoDiscountCents != want {
 		t.Errorf("auto discount = %d, want %d (the /w/bc prompt counts, the shared /w one does not)", reply.AutoDiscountCents, want)
+	}
+}
+
+// invoiceRow reads the stored currency, fx rate and totals of one invoice.
+func invoiceRow(t *testing.T, db *sql.DB, id int64) (currency string, fx sql.NullString, total, discount int64) {
+	t.Helper()
+	if err := db.QueryRow(`SELECT currency, fx_rate, total_cents, discount_cents FROM invoices WHERE id=?`, id).
+		Scan(&currency, &fx, &total, &discount); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+// 10 h at CAD 50/h converted at 0.7: USD 35/h, USD 350.00 due, USD bank.
+func TestRPC_InvoiceGenerate_ConvertsByFx(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 10.0)
+	var reply rpcapi.InvoiceGenerateReply
+	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate", rpcapi.InvoiceGenerateArgs{
+		CompanyName: "BClouder", NoCredit: true, NoAutoDiscount: true, Currency: "USD", FxRate: "0.7",
+	}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Currency != "USD" || reply.RateCents != 3500 || reply.TotalCents != 35000 || reply.FxRate != "0.7" || reply.BaseCurrency != "CAD" {
+		t.Errorf("reply = %+v", reply)
+	}
+	cur, fx, total, _ := invoiceRow(t, db, reply.InvoiceID)
+	if cur != "USD" || fx.String != "0.7" || total != 35000 {
+		t.Errorf("row = (%s, %v, %d), want (USD, 0.7, 35000)", cur, fx, total)
+	}
+	if !strings.Contains(extractPDFTextRPC(t, reply.PDFPath), "Revolut") {
+		t.Error("PDF should carry the USD bank block")
+	}
+}
+
+func TestRPC_InvoiceGenerate_ConvertsToAmountDue(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 10.0)
+	var reply rpcapi.InvoiceGenerateReply
+	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate", rpcapi.InvoiceGenerateArgs{
+		CompanyName: "BClouder", NoCredit: true, NoAutoDiscount: true, Currency: "USD", AmountDueCents: 35123,
+	}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.TotalCents != 35123 {
+		t.Errorf("TotalCents = %d, want 35123", reply.TotalCents)
+	}
+	_, fx, _, discount := invoiceRow(t, db, reply.InvoiceID)
+	line := invoice.ComputeLineItem("hourly", 7200, 5, reply.RateCents).TotalCents
+	if discount != line-35123 || !fx.Valid {
+		t.Errorf("discount = %d, want %d; fx = %v", discount, line-35123, fx)
+	}
+}
+
+// A currency the sender has no bank for fails before a number is used.
+func TestRPC_InvoiceGenerate_ConversionNeedsBankBeforeNumber(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 10.0)
+	// A first, ordinary invoice seeds the sender's number cursor.
+	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate", rpcapi.InvoiceGenerateArgs{
+		CompanyName: "BClouder", NoCredit: true, NoAutoDiscount: true, DryRun: false, AllowEmpty: true,
+	}, &rpcapi.InvoiceGenerateReply{}); err != nil {
+		t.Fatal(err)
+	}
+	var before int64
+	if err := db.QueryRow(`SELECT next_invoice_number FROM sender_state WHERE sender_key='br'`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	err := client.Call(rpcapi.ServiceName+".InvoiceGenerate", rpcapi.InvoiceGenerateArgs{
+		CompanyName: "BClouder", NoCredit: true, NoAutoDiscount: true, AllowEmpty: true, Currency: "GBP", FxRate: "0.6",
+	}, &rpcapi.InvoiceGenerateReply{})
+	if err == nil || !strings.Contains(err.Error(), "GBP") {
+		t.Fatalf("err = %v, want a missing-bank error naming GBP", err)
+	}
+	var after, n int64
+	if err := db.QueryRow(`SELECT next_invoice_number FROM sender_state WHERE sender_key='br'`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM invoices`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if after != before || n != 1 {
+		t.Errorf("next number %d -> %d, invoices %d; want unchanged and 1", before, after, n)
+	}
+}
+
+// CAD advance credit is not drawn down by a USD invoice, and is reported.
+func TestRPC_InvoiceGenerate_ConvertedLeavesBaseCreditAlone(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 10.0)
+	if _, err := db.Exec(`
+		INSERT INTO invoices (company_id, sent_at, created_at, number, total_cents, currency, kind)
+		SELECT id, 1, 1, 'ES-0007', 100000, 'CAD', 'advance' FROM companies WHERE name='BClouder'`); err != nil {
+		t.Fatal(err)
+	}
+	var reply rpcapi.InvoiceGenerateReply
+	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate", rpcapi.InvoiceGenerateArgs{
+		CompanyName: "BClouder", NoAutoDiscount: true, Currency: "USD", FxRate: "0.7",
+	}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.CreditAppliedCents != 0 || reply.BaseCreditRemainingCents != 100000 || reply.TotalCents != 35000 {
+		t.Errorf("applied %d, base credit left %d, total %d; want 0, 100000, 35000",
+			reply.CreditAppliedCents, reply.BaseCreditRemainingCents, reply.TotalCents)
+	}
+}
+
+// Naming the company's own currency changes nothing and stores no fx rate.
+func TestRPC_InvoiceGenerate_SameCurrencyUnchanged(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 10.0)
+	var reply rpcapi.InvoiceGenerateReply
+	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate", rpcapi.InvoiceGenerateArgs{
+		CompanyName: "BClouder", NoCredit: true, NoAutoDiscount: true, Currency: "CAD",
+	}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	cur, fx, total, _ := invoiceRow(t, db, reply.InvoiceID)
+	if cur != "CAD" || fx.Valid || total != 50000 || reply.FxRate != "" {
+		t.Errorf("row = (%s, %v, %d), fx reply %q; want (CAD, NULL, 50000), \"\"", cur, fx, total, reply.FxRate)
+	}
+}
+
+func TestRPC_InvoiceGenerate_ConversionArgsValidated(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 10.0)
+	for name, a := range map[string]rpcapi.InvoiceGenerateArgs{
+		"same currency with fx":  {Currency: "CAD", FxRate: "0.7"},
+		"other currency no rate": {Currency: "USD"},
+		"both fx and amount":     {Currency: "USD", FxRate: "0.7", AmountDueCents: 100},
+		"fx without currency":    {FxRate: "0.7"},
+		"bad fx":                 {Currency: "USD", FxRate: "0,7"},
+	} {
+		a.CompanyName, a.NoCredit, a.NoAutoDiscount, a.DryRun = "BClouder", true, true, true
+		if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate", a, &rpcapi.InvoiceGenerateReply{}); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+// Invoices in a currency other than EUR carry it in the file name
+// (ES-0015-USD.pdf); EUR invoices keep the bare number.
+func TestInvoiceFileName(t *testing.T) {
+	for _, c := range []struct{ number, currency, want string }{
+		{"ES-0016", "USD", "ES-0016-USD.pdf"},
+		{"ES-0016", "CAD", "ES-0016-CAD.pdf"},
+		{"INV-014", "EUR", "INV-014.pdf"},
+		{"INV-014", "", "INV-014.pdf"},
+	} {
+		if got := invoiceFileName(c.number, c.currency); got != c.want {
+			t.Errorf("invoiceFileName(%q, %q) = %q, want %q", c.number, c.currency, got, c.want)
+		}
+	}
+}
+
+func TestRPC_InvoiceGenerate_ConvertedFileNameHasCurrency(t *testing.T) {
+	client, db, _ := setupRPCServer(t)
+	seedHourlyCompanyWithTicks(t, client, db, 10.0)
+	var reply rpcapi.InvoiceGenerateReply
+	if err := client.Call(rpcapi.ServiceName+".InvoiceGenerate", rpcapi.InvoiceGenerateArgs{
+		CompanyName: "BClouder", NoCredit: true, NoAutoDiscount: true, Currency: "USD", FxRate: "0.7",
+	}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(reply.PDFPath) != reply.Number+"-USD.pdf" {
+		t.Errorf("PDF path = %s, want %s-USD.pdf", reply.PDFPath, reply.Number)
 	}
 }

@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,11 +78,12 @@ func allocateInvoiceNumber(ctx context.Context, tx *sql.Tx, qtx *store.Queries, 
 
 // resolvePDFPath returns the path a rendered invoice PDF should be written
 // to. On a dry run it's a throwaway temp file (never surfaced to the
-// client's directory). On a real run it's <senderDir>/<number>.pdf, where
+// client's directory). On a real run it's <senderDir>/<number>[-<CUR>].pdf (see
+// invoiceFileName), where
 // senderDir is the sender's own output_dir if set, else the global
 // output_dir with a <senderKey>/ subfolder — creating that directory as
 // needed.
-func resolvePDFPath(cfg *invoice.SendersConfig, sender invoice.Sender, senderKey, number string, dryRun bool) (string, error) {
+func resolvePDFPath(cfg *invoice.SendersConfig, sender invoice.Sender, senderKey, number, currency string, dryRun bool) (string, error) {
 	if dryRun {
 		f, err := os.CreateTemp("", "atl-dryrun-*.pdf")
 		if err != nil {
@@ -106,7 +109,17 @@ func resolvePDFPath(cfg *invoice.SendersConfig, sender invoice.Sender, senderKey
 	if err := os.MkdirAll(senderDir, 0o700); err != nil {
 		return "", err
 	}
-	return filepath.Join(senderDir, number+".pdf"), nil
+	return filepath.Join(senderDir, invoiceFileName(number, currency)), nil
+}
+
+// invoiceFileName is the PDF's file name: the invoice number, plus the
+// currency when it is not EUR (ES-0016-USD.pdf), so a non-euro invoice is
+// recognisable in the invoices folder.
+func invoiceFileName(number, currency string) string {
+	if currency == "" || currency == "EUR" {
+		return number + ".pdf"
+	}
+	return number + "-" + currency + ".pdf"
 }
 
 // renderInvoicePDF renders doc and returns the path it was actually written
@@ -210,6 +223,15 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	if err != nil {
 		return err
 	}
+	cur, err := resolveInvoiceCurrency(co.Currency.String, args)
+	if err != nil {
+		return err
+	}
+	// Checked before a number is allocated: a missing bank block would
+	// otherwise only surface in BuildDoc, after the number cursor moved.
+	if _, ok := sender.BankFor(cur.target); !ok {
+		return fmt.Errorf("sender has no bank account for currency %q (and no also_accepts fallback)", cur.target)
+	}
 
 	var now time.Time
 	if args.IssueDateUnix > 0 {
@@ -270,6 +292,19 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 		autoCents = invoice.ComputeLineItem(co.BillingMode, autoTicks, s.TickIntervalSeconds, co.RateCents.Int64).TotalCents
 	}
 	discountCents := args.DiscountCents + autoCents
+	rateCents := co.RateCents.Int64
+	if cur.converted {
+		conv, err := cur.convert(co.BillingMode, ticks, autoTicks, s.TickIntervalSeconds, rateCents, args.DiscountCents)
+		if err != nil {
+			return err
+		}
+		rateCents, discountCents = conv.RateCents, conv.DiscountCents
+		if autoTicks > 0 {
+			autoCents = invoice.ComputeLineItem(co.BillingMode, autoTicks, s.TickIntervalSeconds, rateCents).TotalCents
+		}
+		reply.FxRate = strconv.FormatFloat(conv.Fx, 'f', -1, 64)
+	}
+	invoiceCurrency := sql.NullString{String: cur.target, Valid: true}
 
 	if !args.DryRun {
 		if err := s.Q.SeedSenderState(ctx, store.SeedSenderStateParams{
@@ -312,14 +347,25 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	// caller either way (only the drawdown itself is suppressed).
 	creditRemaining, err := qtx.CompanyCreditBalance(ctx, store.CompanyCreditBalanceParams{
 		CompanyID: co.ID,
-		Currency:  co.Currency,
+		Currency:  invoiceCurrency,
 	})
 	if err != nil {
 		return fmt.Errorf("read credit balance: %w", err)
 	}
+	if cur.converted {
+		// Credit is kept per currency: a converted invoice cannot draw down
+		// the company-currency balance, so report it instead.
+		reply.BaseCreditRemainingCents, err = qtx.CompanyCreditBalance(ctx, store.CompanyCreditBalanceParams{
+			CompanyID: co.ID,
+			Currency:  co.Currency,
+		})
+		if err != nil {
+			return fmt.Errorf("read credit balance: %w", err)
+		}
+	}
 	creditRows, err := qtx.CompanyCreditRows(ctx, store.CompanyCreditRowsParams{
 		CompanyID: co.ID,
-		Currency:  co.Currency,
+		Currency:  invoiceCurrency,
 	})
 	if err != nil {
 		return fmt.Errorf("read credit rows: %w", err)
@@ -333,7 +379,7 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 
 	number := invoice.FormatInvoiceNumber(sender.Invoice.NumberPrefix, sender.Invoice.NumberPad, allocatedNumber)
 
-	lineTotal := invoice.ComputeLineItem(co.BillingMode, ticks, s.TickIntervalSeconds, co.RateCents.Int64).TotalCents
+	lineTotal := invoice.ComputeLineItem(co.BillingMode, ticks, s.TickIntervalSeconds, rateCents).TotalCents
 	var applied int64
 	if !args.NoCredit {
 		applied = invoice.ApplyCredit(creditRemaining, lineTotal, discountCents)
@@ -348,8 +394,8 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 		Client:     cfg.Clients[co.Name], // zero value if no clients entry
 
 		BillingMode:   co.BillingMode,
-		Currency:      co.Currency.String,
-		RateCents:     co.RateCents.Int64,
+		Currency:      cur.target,
+		RateCents:     rateCents,
 		Sender:        sender,
 		InvoiceNumber: number,
 		PeriodFrom:    from,
@@ -367,7 +413,7 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 		return err
 	}
 
-	pdfPath, err := resolvePDFPath(cfg, sender, senderKey, number, args.DryRun)
+	pdfPath, err := resolvePDFPath(cfg, sender, senderKey, number, cur.target, args.DryRun)
 	if err != nil {
 		return err
 	}
@@ -386,12 +432,13 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 			Number:     sql.NullString{String: number, Valid: true},
 			PdfPath:    sql.NullString{String: pdfPath, Valid: true},
 			TotalCents: sql.NullInt64{Int64: doc.AmountDueCents(), Valid: true},
-			Currency:   sql.NullString{String: co.Currency.String, Valid: true},
+			Currency:   invoiceCurrency,
 			SenderKey:  sql.NullString{String: senderKey, Valid: true},
 
 			Kind:               "hourly",
 			CreditAppliedCents: applied,
 			DiscountCents:      discountCents,
+			FxRate:             sql.NullString{String: reply.FxRate, Valid: reply.FxRate != ""},
 		})
 		if err != nil {
 			_ = os.Remove(renderedAt)
@@ -425,6 +472,8 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	reply.CreditAppliedCents = applied
 	reply.CreditRemainingCents = creditRemaining - applied
 	reply.AutoDiscountCents = autoCents
+	reply.RateCents = rateCents
+	reply.BaseCurrency = co.Currency.String
 	reply.AutoDiscountSeconds = autoTicks * int64(s.TickIntervalSeconds)
 	return nil
 }
@@ -551,7 +600,7 @@ func (s *AntitimelyService) InvoiceAdvance(args rpcapi.InvoiceAdvanceArgs, reply
 		LogoPath:      sender.LogoPath,
 	}
 
-	pdfPath, err := resolvePDFPath(cfg, sender, senderKey, number, args.DryRun)
+	pdfPath, err := resolvePDFPath(cfg, sender, senderKey, number, co.Currency.String, args.DryRun)
 	if err != nil {
 		return err
 	}
@@ -712,4 +761,48 @@ func companyParentFolder(cwd string, rules []domain.RuleSpec, companyOf map[int6
 		found = c
 	}
 	return found
+}
+
+// invoiceCurrency is the currency an invoice is issued in and, when that
+// differs from the company's, how to convert to it.
+type invoiceCurrency struct {
+	target         string
+	converted      bool
+	fx             float64 // set when converting by rate
+	amountDueCents int64   // set when converting to a given amount due
+}
+
+// resolveInvoiceCurrency validates the generate args' currency options
+// against the company currency.
+func resolveInvoiceCurrency(base string, args rpcapi.InvoiceGenerateArgs) (invoiceCurrency, error) {
+	target := strings.ToUpper(strings.TrimSpace(args.Currency))
+	if target == "" || target == base {
+		if args.FxRate != "" || args.AmountDueCents != 0 {
+			return invoiceCurrency{}, fmt.Errorf("an exchange rate or converted amount only applies with a currency other than the company's (%s)", base)
+		}
+		return invoiceCurrency{target: base}, nil
+	}
+	c := invoiceCurrency{target: target, converted: true}
+	switch {
+	case args.FxRate != "" && args.AmountDueCents != 0:
+		return c, fmt.Errorf("give either an exchange rate or a converted amount due, not both")
+	case args.FxRate != "":
+		fx, err := strconv.ParseFloat(strings.TrimSpace(args.FxRate), 64)
+		if err != nil || fx <= 0 || math.IsInf(fx, 0) || math.IsNaN(fx) {
+			return c, fmt.Errorf("exchange rate %q must be a positive number like 0.7028", args.FxRate)
+		}
+		c.fx = fx
+	case args.AmountDueCents > 0:
+		c.amountDueCents = args.AmountDueCents
+	default:
+		return c, fmt.Errorf("an invoice in %s needs an exchange rate or the converted amount due (company currency is %s)", target, base)
+	}
+	return c, nil
+}
+
+func (c invoiceCurrency) convert(billingMode string, ticks, autoTicks int64, tickSec int, baseRateCents, baseManualDiscountCents int64) (invoice.Conversion, error) {
+	if c.amountDueCents > 0 {
+		return invoice.ConvertToAmountDue(billingMode, ticks, autoTicks, tickSec, baseRateCents, baseManualDiscountCents, c.amountDueCents)
+	}
+	return invoice.ConvertByFx(billingMode, ticks, autoTicks, tickSec, baseRateCents, baseManualDiscountCents, c.fx)
 }

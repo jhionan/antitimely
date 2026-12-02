@@ -188,7 +188,10 @@ func invoiceGenerate(args []string) int {
 	note := fs.String("note", "", "Stored in invoices.note (not printed on PDF)")
 	dryRun := fs.Bool("dry-run", false, "Render PDF to a temp file without DB writes")
 	allowEmpty := fs.Bool("allow-empty", false, "For hourly mode, allow 0-tick periods")
-	discount := fs.String("discount", "", "Flat discount in the company's currency, e.g. 50 or 50.00")
+	discount := fs.String("discount", "", "Flat discount in the company's currency, e.g. 50 or 50.00 (converted with --currency)")
+	currency := fs.String("currency", "", "Issue the invoice in this currency instead of the company's, e.g. USD (needs --fx or --amount-due)")
+	fx := fs.String("fx", "", "Exchange rate for --currency: 1 unit of the company currency = this many units, e.g. 0.7028")
+	amountDue := fs.String("amount-due", "", "Converted amount due for --currency, e.g. 4692; the exchange rate is derived from it")
 	noCredit := fs.Bool("no-credit", false, "Do not apply any outstanding advance credit")
 	noAutoDiscount := fs.Bool("no-auto-discount", false, "Charge unattended overnight time too (by default time after each night's last own input is not charged)")
 	if err := fs.Parse(args); err != nil {
@@ -200,8 +203,13 @@ func invoiceGenerate(args []string) int {
 		fmt.Fprintln(os.Stderr, "invalid --discount:", err)
 		return 64
 	}
+	cur, fxRate, amountDueCents, err := parseCurrencyFlags(*currency, *fx, *amountDue)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 64
+	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: antitimely invoice generate <company> [--from=YYYY-MM-DD[THH:MM:SS]] [--to=YYYY-MM-DD[THH:MM:SS]] [--issue-date=YYYY-MM-DD] [--note=...] [--discount=AMOUNT] [--no-credit] [--no-auto-discount] [--dry-run] [--allow-empty]")
+		fmt.Fprintln(os.Stderr, "usage: antitimely invoice generate <company> [--from=YYYY-MM-DD[THH:MM:SS]] [--to=YYYY-MM-DD[THH:MM:SS]] [--issue-date=YYYY-MM-DD] [--note=...] [--discount=AMOUNT] [--currency=CUR --fx=RATE|--amount-due=AMOUNT] [--no-credit] [--no-auto-discount] [--dry-run] [--allow-empty]")
 		return 64
 	}
 	company := fs.Arg(0)
@@ -232,6 +240,9 @@ func invoiceGenerate(args []string) int {
 		DiscountCents:  discountCents,
 		NoCredit:       *noCredit,
 		NoAutoDiscount: *noAutoDiscount,
+		Currency:       cur,
+		FxRate:         fxRate,
+		AmountDueCents: amountDueCents,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -242,6 +253,9 @@ func invoiceGenerate(args []string) int {
 		tag = " (dry-run)"
 	}
 	fmt.Printf("Generated %s%s — %s\n", reply.Number, tag, reply.PDFPath)
+	if line := conversionLine(reply); line != "" {
+		fmt.Println(line)
+	}
 	if reply.AutoDiscountCents > 0 {
 		fmt.Printf("Overnight not charged: %.2f h (%s), included in the discount\n",
 			float64(reply.AutoDiscountSeconds)/3600,
@@ -490,4 +504,60 @@ func invoiceSetup(args []string) int {
 	fmt.Println("  2. Run `atl invoice show-senders` to validate.")
 	fmt.Println("  3. Run `atl invoice generate <company>` to produce your first PDF.")
 	return 0
+}
+
+// parseCurrencyFlags validates generate's --currency/--fx/--amount-due.
+// Whether the currency differs from the company's (and so needs a rate) is
+// the daemon's call: only it knows the company currency.
+func parseCurrencyFlags(currency, fx, amountDue string) (cur, fxRate string, amountDueCents int64, err error) {
+	cur = strings.ToUpper(strings.TrimSpace(currency))
+	fxRate = strings.TrimSpace(fx)
+	if cur == "" {
+		if fxRate != "" || strings.TrimSpace(amountDue) != "" {
+			return "", "", 0, fmt.Errorf("--fx and --amount-due need --currency")
+		}
+		return "", "", 0, nil
+	}
+	if len(cur) != 3 || strings.Trim(cur, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		return "", "", 0, fmt.Errorf("invalid --currency: %q is not a 3-letter code like USD", currency)
+	}
+	if fxRate != "" && strings.TrimSpace(amountDue) != "" {
+		return "", "", 0, fmt.Errorf("give either --fx or --amount-due, not both")
+	}
+	if fxRate != "" {
+		f, perr := strconv.ParseFloat(fxRate, 64)
+		if perr != nil || f <= 0 || math.IsInf(f, 0) || math.IsNaN(f) {
+			return "", "", 0, fmt.Errorf("invalid --fx: %q must be a positive number like 0.7028 (use a dot for decimals)", fx)
+		}
+	}
+	if strings.TrimSpace(amountDue) != "" {
+		amountDueCents, err = parseMoneyCents(amountDue)
+		if err != nil {
+			return "", "", 0, fmt.Errorf("invalid --amount-due: %w", err)
+		}
+		if amountDueCents <= 0 {
+			return "", "", 0, fmt.Errorf("invalid --amount-due: must be more than zero")
+		}
+	}
+	return cur, fxRate, amountDueCents, nil
+}
+
+// conversionLine describes a converted invoice's exchange rate, and any
+// company-currency advance credit it could not use; "" when not converted.
+func conversionLine(r rpcapi.InvoiceGenerateReply) string {
+	if r.FxRate == "" {
+		return ""
+	}
+	fx, _ := strconv.ParseFloat(r.FxRate, 64)
+	per := ""
+	if r.BillingMode == "hourly" {
+		per = "/h"
+	}
+	line := fmt.Sprintf("Converted at 1 %s = %.6f %s (rate %s%s)",
+		r.BaseCurrency, fx, r.Currency, invoice.FormatMoney(r.RateCents, r.Currency), per)
+	if r.BaseCreditRemainingCents > 0 {
+		line += fmt.Sprintf("\n%s advance credit not applied (it is in %s)",
+			invoice.FormatMoney(r.BaseCreditRemainingCents, r.BaseCurrency), r.BaseCurrency)
+	}
+	return line
 }
