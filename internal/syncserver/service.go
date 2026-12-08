@@ -30,11 +30,11 @@ var (
 	validGroup = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 )
 
-// Service embeds the unimplemented handler so RPCs added to the contract
-// before their implementation answer CodeUnimplemented instead of breaking the build.
+var _ syncv1connect.SyncServiceHandler = (*Service)(nil)
+
 type Service struct {
-	syncv1connect.UnimplementedSyncServiceHandler
-	db *sql.DB
+	db  *sql.DB
+	hub hub
 	// clock is overridden by tests; nil means time.Now.
 	clock func() time.Time
 }
@@ -53,7 +53,7 @@ func (s *Service) Handler(extensions ...*ClickUpService) http.Handler {
 		connect.WithReadMaxBytes(256*1024),
 	)
 	mux := http.NewServeMux()
-	mux.Handle(path, handler)
+	mux.Handle(path, clearDeadlines(handler))
 	for _, extension := range extensions {
 		path, handler := syncv1connect.NewClickUpServiceHandler(extension, connect.WithReadMaxBytes(16*1024))
 		mux.Handle(path, handler)
