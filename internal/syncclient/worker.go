@@ -19,11 +19,10 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	v1 "github.com/rian/antitimely/internal/syncapi/v1"
 	"github.com/rian/antitimely/internal/syncapi/v1/syncv1connect"
 )
 
-//go:embed outbox.sql
+//go:embed activity.sql
 var schema string
 
 type DeviceCredential struct {
@@ -31,17 +30,32 @@ type DeviceCredential struct {
 	Token    string `json:"token"`
 }
 
+// Config selects the sync server and credential. Interval is how often the
+// worker flushes; zero means five minutes and anything outside 15 s to 1 h is
+// an error.
 type Config struct {
 	Endpoint, TokenFile string
+	Interval            time.Duration
 }
+
+const (
+	defaultFlushInterval = 5 * time.Minute
+	minFlushInterval     = 15 * time.Second
+	maxFlushInterval     = time.Hour
+)
 
 type Worker struct {
 	db     *sql.DB
 	client syncv1connect.SyncServiceClient
 	token  string
 	device string
-	mu     sync.Mutex
-	status Status
+	// flushEvery is the configured flush cadence; the scheduling loop that
+	// uses it replaces Run.
+	flushEvery time.Duration
+	flushMu    sync.Mutex // serializes Flush callers
+	mu         sync.Mutex // guards status and resolver
+	status     Status
+	resolver   func(cwd, sessionID string) string
 }
 
 type Status struct {
@@ -77,8 +91,8 @@ func ReadCredential(filename string) (DeviceCredential, error) {
 	return cred, nil
 }
 
-// Configure installs the outbox in the same database as ticks, so every queued
-// change commits or rolls back with its source. The database remembers its
+// Configure installs the sync bookkeeping in the same database as ticks, so
+// an edit to an uploaded tick marks its hour dirty in the same transaction. The database remembers its
 // original destination and device to prevent accidentally uploading to another
 // account after a configuration edit.
 func Configure(ctx context.Context, db *sql.DB, cfg Config, interval int) (*Worker, error) {
@@ -91,6 +105,13 @@ func Configure(ctx context.Context, db *sql.DB, cfg Config, interval int) (*Work
 	}
 	if interval <= 0 || interval > 3600 {
 		return nil, errors.Join(errors.New("sync interval must be between 1 and 3600 seconds"), disable(ctx, db))
+	}
+	flushEvery := cfg.Interval
+	if flushEvery == 0 {
+		flushEvery = defaultFlushInterval
+	}
+	if flushEvery < minFlushInterval || flushEvery > maxFlushInterval {
+		return nil, errors.Join(errors.New("sync flush interval must be between 15s and 1h"), disable(ctx, db))
 	}
 	cred, err := ReadCredential(cfg.TokenFile)
 	if err != nil {
@@ -125,7 +146,7 @@ func Configure(ctx context.Context, db *sql.DB, cfg Config, interval int) (*Work
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &Worker{db: db, client: NewClient(endpoint), token: cred.Token, device: cred.DeviceID, status: Status{Configured: true}}, nil
+	return &Worker{db: db, client: NewClient(endpoint), token: cred.Token, device: cred.DeviceID, flushEvery: flushEvery, status: Status{Configured: true}}, nil
 }
 
 func disable(ctx context.Context, db *sql.DB) error {
@@ -157,7 +178,8 @@ func (w *Worker) Status(ctx context.Context) (Status, error) {
 	w.mu.Lock()
 	status := w.status
 	w.mu.Unlock()
-	err := w.db.QueryRowContext(ctx, `SELECT count(*) FROM sync_outbox`).Scan(&status.Pending)
+	var err error
+	status.Pending, err = w.pendingHours(ctx)
 	return status, err
 }
 
@@ -198,53 +220,4 @@ func (w *Worker) Run(ctx context.Context) {
 		case <-time.After(delay):
 		}
 	}
-}
-
-func (w *Worker) Flush(ctx context.Context) (int, error) {
-	const limit = 200
-	rows, err := w.db.QueryContext(ctx, `
-		SELECT seq, record_id, kind, name, project_id, ts, duration
-		FROM sync_outbox ORDER BY seq LIMIT ?`, limit)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	req := &v1.PushRequest{DeviceId: w.device}
-	var watermark int64
-	for rows.Next() {
-		r := &v1.Record{}
-		var kind string
-		project := &v1.Project{}
-		slice := &v1.TimeSlice{}
-		if err := rows.Scan(&r.Revision, &r.Id, &kind, &project.Name, &slice.ProjectId, &slice.StartUnix, &slice.DurationSeconds); err != nil {
-			return 0, err
-		}
-		switch kind {
-		case "project":
-			r.Value = &v1.Record_Project{Project: project}
-		case "time":
-			r.Value = &v1.Record_TimeSlice{TimeSlice: slice}
-		case "deleted":
-			r.Value = &v1.Record_Tombstone{Tombstone: &v1.Tombstone{}}
-		default:
-			return 0, errors.New("invalid outbox record")
-		}
-		req.Records = append(req.Records, r)
-		watermark = r.Revision
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	if err := rows.Close(); err != nil || len(req.Records) == 0 {
-		return 0, err
-	}
-	// Release the local database before contacting the server. New ticks can
-	// continue to commit while this request is in flight or the server is down.
-	if _, err := w.client.Push(ctx, Authorize(connect.NewRequest(req), w.token)); err != nil {
-		return 0, err
-	}
-	if _, err := w.db.ExecContext(ctx, `DELETE FROM sync_outbox WHERE seq <= ?`, watermark); err != nil {
-		return 0, err
-	}
-	return len(req.Records), nil
 }
