@@ -2,6 +2,8 @@ package syncserver
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"net/http/httptest"
 	"path/filepath"
@@ -280,5 +282,229 @@ func TestPushActivityIdempotentInputs(t *testing.T) {
 	var n int
 	if err := e.db.QueryRow(`SELECT count(*) FROM activity_inputs WHERE device_id = ? AND company = 'Rumo' AND ts = 1234`, e.a.DeviceId).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("stored %d inputs (%v)", n, err)
+	}
+}
+
+func (e *activityEnv) registerExtra(name string) *v1.RegisterDeviceResponse {
+	e.t.Helper()
+	owner, err := e.svc.CreateAccount(e.ctx, "extra-"+name)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	res, err := e.client.RegisterDevice(e.ctx, authorized(&v1.RegisterDeviceRequest{Name: name}, owner))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res.Msg
+}
+
+// registerSibling adds a device to the same account as a and b.
+func (e *activityEnv) registerSibling(name string) *v1.RegisterDeviceResponse {
+	e.t.Helper()
+	var account string
+	if err := e.db.QueryRow(`SELECT account_id FROM devices WHERE id = ?`, e.a.DeviceId).Scan(&account); err != nil {
+		e.t.Fatal(err)
+	}
+	id, token := newID(), rand.Text()
+	hash := sha256.Sum256([]byte(token))
+	if _, err := e.db.Exec(`INSERT INTO devices (id, account_id, name, token_hash) VALUES (?, ?, ?, ?)`, id, account, name, hash[:]); err != nil {
+		e.t.Fatal(err)
+	}
+	return &v1.RegisterDeviceResponse{DeviceId: id, Token: token}
+}
+
+func (e *activityEnv) activity(caller *v1.RegisterDeviceResponse, req *v1.CompanyActivityRequest) (*v1.CompanyActivityResponse, error) {
+	e.t.Helper()
+	res, err := e.client.CompanyActivity(e.ctx, authorized(req, caller.Token))
+	if err != nil {
+		return nil, err
+	}
+	return res.Msg, nil
+}
+
+func (e *activityEnv) mustActivity(caller *v1.RegisterDeviceResponse, req *v1.CompanyActivityRequest) *v1.CompanyActivityResponse {
+	e.t.Helper()
+	res, err := e.activity(caller, req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res
+}
+
+func deviceByID(res *v1.CompanyActivityResponse, id string) *v1.DeviceActivity {
+	for _, d := range res.Devices {
+		if d.DeviceId == id {
+			return d
+		}
+	}
+	return nil
+}
+
+func spanPairs(d *v1.DeviceActivity) []int64 {
+	var out []int64
+	for _, s := range d.Spans {
+		out = append(out, s.StartUnix, s.EndUnix)
+	}
+	return out
+}
+
+func TestCompanyActivityExcludesCallerAndRevoked(t *testing.T) {
+	e := newActivityEnv(t)
+	c := e.registerSibling("c")
+	h := testHour
+	e.push(e.a, &v1.PushActivityRequest{Hours: []*v1.HourActivity{hourOf(1, h, spans("Rumo", h, h+60))}})
+	e.push(e.b, &v1.PushActivityRequest{Hours: []*v1.HourActivity{hourOf(1, h, spans("Rumo", h+100, h+160))}})
+	if _, err := e.client.PushActivity(e.ctx, authorized(&v1.PushActivityRequest{DeviceId: c.DeviceId,
+		Hours: []*v1.HourActivity{hourOf(1, h, spans("Rumo", h+200, h+260))}}, c.Token)); err != nil {
+		t.Fatal(err)
+	}
+	req := &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h, EndUnix: h + 3600, ExcludeDeviceId: e.a.DeviceId}
+	res := e.mustActivity(e.a, req)
+	if len(res.Devices) != 2 || deviceByID(res, e.a.DeviceId) != nil {
+		t.Fatalf("devices = %v, want b and c only", res.Devices)
+	}
+	if d := deviceByID(res, e.b.DeviceId); d == nil || d.DeviceName != "b" {
+		t.Fatalf("device b = %v", d)
+	}
+	if _, err := e.db.Exec(`UPDATE devices SET revoked = 1 WHERE id = ?`, c.DeviceId); err != nil {
+		t.Fatal(err)
+	}
+	res = e.mustActivity(e.a, req)
+	if len(res.Devices) != 1 || res.Devices[0].DeviceId != e.b.DeviceId {
+		t.Fatalf("devices after revoke = %v, want b only", res.Devices)
+	}
+	// A device with no data in the window is still listed, with no spans.
+	empty := e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h + 7200, EndUnix: h + 10800, ExcludeDeviceId: e.a.DeviceId})
+	if len(empty.Devices) != 1 || len(empty.Devices[0].Spans) != 0 {
+		t.Fatalf("empty window = %v", empty.Devices)
+	}
+	// A revoked caller is rejected.
+	if _, err := e.activity(c, req); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("revoked caller code = %v", connect.CodeOf(err))
+	}
+}
+
+func TestCompanyActivityIsolatesAccountsAndCompanies(t *testing.T) {
+	e := newActivityEnv(t)
+	other := e.registerExtra("stranger")
+	h := testHour
+	e.push(e.b, &v1.PushActivityRequest{
+		Hours:  []*v1.HourActivity{hourOf(1, h, spans("BClouder", h, h+60), spans("bclouder", h+100, h+160), spans("Rumo", h+200, h+260))},
+		Inputs: []*v1.HumanInput{{Company: "BClouder", TsUnix: h + 5}, {Company: "bclouder", TsUnix: h + 6}},
+	})
+	if _, err := e.client.PushActivity(e.ctx, authorized(&v1.PushActivityRequest{DeviceId: other.DeviceId,
+		Hours: []*v1.HourActivity{hourOf(1, h, spans("BClouder", h+300, h+360))}}, other.Token)); err != nil {
+		t.Fatal(err)
+	}
+	res := e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "BClouder", StartUnix: h, EndUnix: h + 3600})
+	b := deviceByID(res, e.b.DeviceId)
+	if len(res.Devices) != 2 || b == nil || deviceByID(res, other.DeviceId) != nil {
+		t.Fatalf("devices = %v", res.Devices)
+	}
+	if got := spanPairs(b); len(got) != 2 || got[0] != h || got[1] != h+60 {
+		t.Fatalf("spans = %v, want only the exact-case BClouder span", got)
+	}
+	if len(b.InputTsUnix) != 1 || b.InputTsUnix[0] != h+5 {
+		t.Fatalf("inputs = %v", b.InputTsUnix)
+	}
+}
+
+func TestCompanyActivityClipsToWindow(t *testing.T) {
+	e := newActivityEnv(t)
+	h := testHour
+	e.push(e.b, &v1.PushActivityRequest{
+		Hours: []*v1.HourActivity{
+			{HourStartUnix: h, Revision: 1, UntaggedSeconds: 30, Companies: []*v1.CompanySpans{spans("Rumo", h+90, h+130, h+500, h+560, h+10, h+20)}},
+			{HourStartUnix: h + 3600, Revision: 1, UntaggedSeconds: 7},
+		},
+		Inputs: []*v1.HumanInput{{Company: "Rumo", TsUnix: h + 130}, {Company: "Rumo", TsUnix: h + 100}, {Company: "Rumo", TsUnix: h + 99}, {Company: "Rumo", TsUnix: h + 120}},
+	})
+	res := e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h + 100, EndUnix: h + 120})
+	b := deviceByID(res, e.b.DeviceId)
+	if b == nil {
+		t.Fatal("device b missing")
+	}
+	if got := spanPairs(b); len(got) != 2 || got[0] != h+100 || got[1] != h+120 {
+		t.Fatalf("spans = %v, want [%d %d]", got, h+100, h+120)
+	}
+	if len(b.InputTsUnix) != 1 || b.InputTsUnix[0] != h+100 {
+		t.Fatalf("inputs = %v, want [%d]", b.InputTsUnix, h+100)
+	}
+	// Spans sort by start; untagged counts hours whose start lies in the window.
+	res = e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h, EndUnix: h + 7200})
+	b = deviceByID(res, e.b.DeviceId)
+	want := []int64{h + 10, h + 20, h + 90, h + 130, h + 500, h + 560}
+	got := spanPairs(b)
+	if len(got) != len(want) {
+		t.Fatalf("spans = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("spans = %v, want %v", got, want)
+		}
+	}
+	if b.UntaggedSeconds != 37 {
+		t.Fatalf("untagged = %d, want 37", b.UntaggedSeconds)
+	}
+	if b := deviceByID(e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h + 1, EndUnix: h + 7200}), e.b.DeviceId); b.UntaggedSeconds != 7 {
+		t.Fatalf("untagged excluding first hour = %d, want 7", b.UntaggedSeconds)
+	}
+	// Spans touching the window only at a boundary are excluded.
+	res = e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h + 130, EndUnix: h + 500})
+	if b := deviceByID(res, e.b.DeviceId); len(b.Spans) != 0 {
+		t.Fatalf("boundary spans = %v", b.Spans)
+	}
+}
+
+func TestCompanyActivityLateSeconds(t *testing.T) {
+	e := newActivityEnv(t)
+	h := testHour
+	e.now = 1000
+	e.push(e.b, &v1.PushActivityRequest{Hours: []*v1.HourActivity{hourOf(1, h, spans("Rumo", h, h+60), spans("VCNA", h+100, h+700))}})
+	e.now = 2000
+	e.push(e.b, &v1.PushActivityRequest{Hours: []*v1.HourActivity{hourOf(1, h+3600, spans("Rumo", h+3600, h+3700, h+3800, h+3900))}})
+	late := func(before, changedAfter int64) int64 {
+		res := e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h, EndUnix: h + 7200, LateBeforeUnix: before, LateChangedAfterUnix: changedAfter})
+		return deviceByID(res, e.b.DeviceId).LateSeconds
+	}
+	if got := late(h+3750, 1500); got != 100 {
+		t.Fatalf("changed hour late = %d, want 100 (only the span starting before the cutoff)", got)
+	}
+	if got := late(h+10000, 1500); got != 200 {
+		t.Fatalf("both spans of the changed hour = %d, want 200", got)
+	}
+	if got := late(h+10000, 500); got != 260 {
+		t.Fatalf("both hours = %d, want 260", got)
+	}
+	if got := late(h+10000, 2000); got != 0 {
+		t.Fatalf("changed_unix equal to cutoff = %d, want 0", got)
+	}
+	if got := late(0, 500); got != 0 {
+		t.Fatalf("zero LateBeforeUnix = %d, want 0", got)
+	}
+}
+
+func TestCompanyActivityValidation(t *testing.T) {
+	e := newActivityEnv(t)
+	day := int64(86400)
+	cases := map[string]*v1.CompanyActivityRequest{
+		"empty company": {Company: "", StartUnix: 100, EndUnix: 200},
+		"zero start":    {Company: "Rumo", StartUnix: 0, EndUnix: 200},
+		"end = start":   {Company: "Rumo", StartUnix: 100, EndUnix: 100},
+		"end < start":   {Company: "Rumo", StartUnix: 200, EndUnix: 100},
+		"too wide":      {Company: "Rumo", StartUnix: 100, EndUnix: 100 + 366*day + 1},
+	}
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := e.activity(e.a, req); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Fatalf("code = %v (%v)", connect.CodeOf(err), err)
+			}
+		})
+	}
+	if _, err := e.activity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: 100, EndUnix: 100 + 366*day}); err != nil {
+		t.Fatalf("366 day window rejected: %v", err)
+	}
+	if _, err := e.client.CompanyActivity(e.ctx, authorized(&v1.CompanyActivityRequest{Company: "Rumo", StartUnix: 1, EndUnix: 2}, "0123456789abcdefghijklmnop")); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("unknown token accepted: %v", err)
 	}
 }

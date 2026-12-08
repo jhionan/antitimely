@@ -185,3 +185,103 @@ func loadActivitySpans(ctx context.Context, tx *sql.Tx, device string, hour int6
 	}
 	return out, rows.Err()
 }
+
+const maxActivityWindowSeconds = 366 * 24 * secondsPerHour
+
+// CompanyActivity returns, for every other non-revoked device of the caller's
+// account, that device's spans for one company clipped to [start, end).
+func (s *Service) CompanyActivity(ctx context.Context, req *connect.Request[v1.CompanyActivityRequest]) (*connect.Response[v1.CompanyActivityResponse], error) {
+	_, account, err := s.device(ctx, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	m := req.Msg
+	if !validCompany(m.Company) {
+		return nil, invalid("company must contain 1 to 256 bytes")
+	}
+	if m.StartUnix <= 0 || m.EndUnix <= m.StartUnix || m.EndUnix > maxUnix || m.EndUnix-m.StartUnix > maxActivityWindowSeconds {
+		return nil, invalid("window must satisfy 0 < start < end and span at most 366 days")
+	}
+	devices, err := s.activityDevices(ctx, account, m.ExcludeDeviceId)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range devices {
+		if err := s.fillDeviceActivity(ctx, d, m); err != nil {
+			return nil, storageError(err)
+		}
+	}
+	return connect.NewResponse(&v1.CompanyActivityResponse{Devices: devices}), nil
+}
+
+func (s *Service) activityDevices(ctx context.Context, account, exclude string) ([]*v1.DeviceActivity, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM devices WHERE account_id = ? AND revoked = 0 AND id <> ? ORDER BY name, id`, account, exclude)
+	if err != nil {
+		return nil, storageError(err)
+	}
+	defer rows.Close()
+	var out []*v1.DeviceActivity
+	for rows.Next() {
+		d := &v1.DeviceActivity{}
+		if err := rows.Scan(&d.DeviceId, &d.DeviceName); err != nil {
+			return nil, storageError(err)
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, storageError(err)
+	}
+	return out, nil
+}
+
+func (s *Service) fillDeviceActivity(ctx context.Context, d *v1.DeviceActivity, m *v1.CompanyActivityRequest) error {
+	spanRows, err := s.db.QueryContext(ctx, `
+		SELECT start_unix, end_unix FROM activity_spans
+		WHERE device_id = ? AND company = ? AND end_unix > ? AND start_unix < ?
+		ORDER BY start_unix`, d.DeviceId, m.Company, m.StartUnix, m.EndUnix)
+	if err != nil {
+		return err
+	}
+	defer spanRows.Close()
+	for spanRows.Next() {
+		var start, end int64
+		if err := spanRows.Scan(&start, &end); err != nil {
+			return err
+		}
+		d.Spans = append(d.Spans, &v1.Span{StartUnix: max(start, m.StartUnix), EndUnix: min(end, m.EndUnix)})
+	}
+	if err := spanRows.Err(); err != nil {
+		return err
+	}
+	inputRows, err := s.db.QueryContext(ctx, `
+		SELECT ts FROM activity_inputs WHERE device_id = ? AND company = ? AND ts >= ? AND ts < ? ORDER BY ts`,
+		d.DeviceId, m.Company, m.StartUnix, m.EndUnix)
+	if err != nil {
+		return err
+	}
+	defer inputRows.Close()
+	for inputRows.Next() {
+		var ts int64
+		if err := inputRows.Scan(&ts); err != nil {
+			return err
+		}
+		d.InputTsUnix = append(d.InputTsUnix, ts)
+	}
+	if err := inputRows.Err(); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(untagged_seconds), 0) FROM activity_hours WHERE device_id = ? AND hour_start >= ? AND hour_start < ?`,
+		d.DeviceId, m.StartUnix, m.EndUnix).Scan(&d.UntaggedSeconds); err != nil {
+		return err
+	}
+	if m.LateBeforeUnix == 0 {
+		return nil
+	}
+	return s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(sp.end_unix - sp.start_unix), 0)
+		FROM activity_spans sp
+		JOIN activity_hours h ON h.device_id = sp.device_id AND h.hour_start = sp.hour_start
+		WHERE sp.device_id = ? AND sp.company = ? AND sp.start_unix < ? AND h.changed_unix > ?`,
+		d.DeviceId, m.Company, m.LateBeforeUnix, m.LateChangedAfterUnix).Scan(&d.LateSeconds)
+}
