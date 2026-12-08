@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	v1 "github.com/rian/antitimely/internal/syncapi/v1"
@@ -34,9 +35,18 @@ var (
 type Service struct {
 	syncv1connect.UnimplementedSyncServiceHandler
 	db *sql.DB
+	// clock is overridden by tests; nil means time.Now.
+	clock func() time.Time
 }
 
 func New(db *sql.DB) *Service { return &Service{db: db} }
+
+func (s *Service) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
+}
 
 func (s *Service) Handler(extensions ...*ClickUpService) http.Handler {
 	path, handler := syncv1connect.NewSyncServiceHandler(s,
@@ -108,6 +118,23 @@ func authenticate(ctx context.Context, db *sql.DB, header http.Header, query str
 
 func (s *Service) account(ctx context.Context, h http.Header) (string, error) {
 	return authenticate(ctx, s.db, h, `SELECT id FROM accounts WHERE token_hash = ?`)
+}
+
+// device authenticates a non-revoked device token and returns the device and
+// its owning account.
+func (s *Service) device(ctx context.Context, h http.Header) (deviceID, accountID string, err error) {
+	hash, err := tokenHash(h)
+	if err != nil {
+		return "", "", err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT id, account_id FROM devices WHERE token_hash = ? AND revoked = 0`, hash).Scan(&deviceID, &accountID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", connect.NewError(connect.CodeUnauthenticated, errors.New("valid device token required"))
+	}
+	if err != nil {
+		return "", "", storageError(err)
+	}
+	return deviceID, accountID, nil
 }
 
 func (s *Service) RegisterDevice(ctx context.Context, req *connect.Request[v1.RegisterDeviceRequest]) (*connect.Response[v1.RegisterDeviceResponse], error) {
