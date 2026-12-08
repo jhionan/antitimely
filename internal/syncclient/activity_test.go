@@ -729,7 +729,7 @@ func TestConfigureMigratesOldOutboxAndIsIdempotent(t *testing.T) {
 		CREATE TRIGGER sync_tick_retag AFTER UPDATE OF project_id ON ticks BEGIN SELECT 1; END;
 		CREATE TRIGGER sync_tick_delete AFTER DELETE ON ticks BEGIN SELECT 1; END`)
 	e.configure()
-	want := []string{"sync_project_changed", "sync_tick_delete", "sync_tick_retag"}
+	want := []string{"sync_company_renamed", "sync_project_changed", "sync_tick_backfill", "sync_tick_delete", "sync_tick_retag"}
 	if got := objects(t, e, "trigger"); !slices.Equal(got, want) {
 		t.Fatalf("triggers %v, want %v", got, want)
 	}
@@ -760,5 +760,267 @@ func TestConfigureMigratesOldOutboxAndIsIdempotent(t *testing.T) {
 	}
 	if n := e.flush(); n != 1 {
 		t.Fatalf("dirty hour lost across restart, sent %d", n)
+	}
+}
+
+func TestInOrderTicksAddNoDirtyRows(t *testing.T) {
+	e := newSyncEnv(t)
+	e.configure()
+	e.ticks(1, 1, 100, 105)
+	if got := e.dirty(); len(got) != 0 {
+		t.Fatalf("insert before first upload dirtied %v", got)
+	}
+	e.flush()
+	e.ticks(1, 1, 110, 115, 3600+5)
+	e.ticks(2, nil, 120)
+	if got := e.dirty(); len(got) != 0 {
+		t.Fatalf("in-order inserts dirtied %v", got)
+	}
+	// INSERT OR IGNORE of a tick that already exists changes nothing.
+	e.flush()
+	e.exec(`INSERT OR IGNORE INTO ticks VALUES (?, 1, 2)`, hour0+100)
+	if got := e.dirty(); len(got) != 0 {
+		t.Fatalf("ignored duplicate insert dirtied %v", got)
+	}
+	if n := e.flush(); n != 0 {
+		t.Fatalf("ignored duplicate resent %d hours", n)
+	}
+	e.requireInSync(hour0)
+}
+
+func TestBackfilledTickInUploadedHourIsResent(t *testing.T) {
+	e := newSyncEnv(t)
+	e.configure()
+	e.ticks(1, 1, 100, 105, 200)
+	e.flush()
+	e.ticks(1, 1, 150) // below the watermark, in an uploaded hour
+	if got := e.dirty(); !slices.Equal(got, []int64{hour0}) {
+		t.Fatalf("dirty %v", got)
+	}
+	if n := e.flush(); n != 1 {
+		t.Fatalf("sent %d, want the backfilled hour", n)
+	}
+	e.requireInSync(hour0)
+	if got := e.remoteSpans(hour0)["BClouder"]; len(got) != 3 {
+		t.Fatalf("spans %v", got)
+	}
+}
+
+func TestBackfillBetweenInsertAndFlushIsNotMissed(t *testing.T) {
+	// The pipeline writes the newest tick, then older catch-up slots, in
+	// separate statements; a flush can land in between.
+	e := newSyncEnv(t)
+	e.configure()
+	e.ticks(1, 1, 100)
+	e.flush()
+	e.ticks(1, 1, 130) // newest tick first
+	e.flush()          // flush lands between the inserts
+	e.ticks(1, 1, 115, 120, 125)
+	e.flush()
+	e.requireInSync(hour0)
+	if got := e.remoteSpans(hour0)["BClouder"]; fmt.Sprint(got) != fmt.Sprint([]span{{hour0 + 100, hour0 + 105}, {hour0 + 115, hour0 + 135}}) {
+		t.Fatalf("spans %v", got)
+	}
+}
+
+func TestBackfillIntoNeverUploadedHour(t *testing.T) {
+	e := newSyncEnv(t)
+	e.configure()
+	e.ticks(1, 1, 3*3600+10) // watermark jumps past two empty hours
+	e.flush()
+	e.ticks(1, 1, 3600+10, 3600+15) // import of older work
+	e.ticks(1, 2, 3600+50)
+	if n := e.flush(); n != 1 {
+		t.Fatalf("sent %d, want the one backfilled hour", n)
+	}
+	e.requireInSync(hour0 + 3600)
+	e.requireInSync(hour0 + 3*3600)
+	if got := e.remoteSpans(hour0 + 3600); len(got["BClouder"]) != 1 || len(got["Other"]) != 1 {
+		t.Fatalf("spans %v", got)
+	}
+}
+
+func TestBackfilledTickSpillingIntoNextHour(t *testing.T) {
+	e := newSyncEnv(t)
+	e.configure()
+	e.ticks(1, 1, 2*3600+10)
+	e.flush()
+	e.ticks(1, 1, 3600+3598) // reaches into the next hour
+	e.flush()
+	// (the oracle neither clips nor spills, so both hours are checked by hand)
+	if got := e.remoteSpans(hour0 + 3600)["BClouder"]; fmt.Sprint(got) != fmt.Sprint([]span{{hour0 + 3600 + 3598, hour0 + 2*3600}}) {
+		t.Fatalf("hour spans %v", got)
+	}
+	if got := e.remoteSpans(hour0 + 2*3600)["BClouder"]; fmt.Sprint(got) != fmt.Sprint([]span{{hour0 + 2*3600, hour0 + 2*3600 + 3}, {hour0 + 2*3600 + 10, hour0 + 2*3600 + 15}}) {
+		t.Fatalf("spill hour spans %v", got)
+	}
+}
+
+func TestCompanyRenameResendsItsHours(t *testing.T) {
+	e := newSyncEnv(t)
+	e.configure()
+	e.ticks(1, 1, 100, 105, 3600+10) // company 1, two hours
+	e.ticks(1, 2, 200)               // company 2
+	e.flush()
+	before := len(e.pushes())
+	e.exec(`UPDATE companies SET name = 'BClouder Ltd' WHERE id = 1`)
+	if st, _ := e.worker.Status(e.ctx); st.Pending != 2 {
+		t.Fatalf("pending %d, want 2 hours", st.Pending)
+	}
+	if n := e.flush(); n != 2 || len(e.pushes()) != before+1 {
+		t.Fatalf("sent %d hours in %d requests", n, len(e.pushes())-before)
+	}
+	for _, h := range []int64{hour0, hour0 + 3600} {
+		got := e.remoteSpans(h)
+		if _, old := got["BClouder"]; old {
+			t.Fatalf("old name still on the server for hour %d: %v", h, got)
+		}
+		e.requireInSync(h)
+	}
+	if got := e.remoteSpans(hour0); len(got["BClouder Ltd"]) != 1 || len(got["Other"]) != 1 {
+		t.Fatalf("spans %v", got)
+	}
+	// Same-name updates do nothing.
+	e.exec(`UPDATE companies SET name = name, currency = 'EUR' WHERE id = 1`)
+	if n := e.flush(); n != 0 {
+		t.Fatalf("no-op update resent %d", n)
+	}
+}
+
+// oldWaitingHours is the original single-query selection that scans every
+// tick above the watermark; the seek-based selection must match it.
+func oldWaitingHours(t *testing.T, e *syncEnv, limit int) []int64 {
+	t.Helper()
+	var watermark, tickSec int64
+	if err := e.db.QueryRowContext(e.ctx, `SELECT tick_watermark FROM sync_progress`).Scan(&watermark); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.QueryRowContext(e.ctx, `SELECT interval FROM sync_state`).Scan(&tickSec); err != nil {
+		t.Fatal(err)
+	}
+	_ = tickSec
+	rows, err := e.db.QueryContext(e.ctx, `SELECT hour_start FROM (
+		SELECT hour_start FROM sync_dirty_hours WHERE hour_start BETWEEN ?1 AND ?2
+		UNION
+		SELECT ts - ts % 3600 FROM ticks, sync_progress p
+		WHERE ts > p.tick_watermark AND ts BETWEEN ?1 AND ?3
+		UNION
+		SELECT (ts + s.interval - 1) - (ts + s.interval - 1) % 3600
+		FROM ticks, sync_progress p, sync_state s
+		WHERE ts > p.tick_watermark AND ts BETWEEN ?1 AND ?3) ORDER BY hour_start LIMIT ?4`,
+		3600, 253402300799-3600, 253402300799-7200, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var h int64
+		if err := rows.Scan(&h); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+func TestHourSelectionMatchesFullScanAndUsesIndex(t *testing.T) {
+	e := newSyncEnv(t)
+	e.configure()
+	// ~50,000 ticks scattered over ~4,000 hours, with gaps, plus ticks that
+	// spill across an hour boundary (3598, 3599) and out-of-range timestamps.
+	e.exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 49999)
+		INSERT OR IGNORE INTO ticks SELECT ? + ((i * 7919) % 400009) * 37, 1 + i % 2, 1 FROM n`, hour0)
+	e.exec(`INSERT OR IGNORE INTO ticks VALUES (?, 1, 1), (?, 1, 1), (?, 1, 1), (5, 1, 1), (253402300790, 1, 1)`,
+		hour0+7*3600+3598, hour0+9*3600+3599, hour0+11*3600+3595)
+	var n int
+	e.db.QueryRowContext(e.ctx, `SELECT count(*) FROM ticks`).Scan(&n)
+	if n < 49000 {
+		t.Fatalf("only %d ticks", n)
+	}
+	for _, c := range []struct {
+		watermark int64
+		dirty     []int64
+		limit     int
+	}{
+		{0, nil, 24},
+		{hour0 + 1_000_000, nil, 24},
+		{hour0 + 5*3600 + 3598, []int64{hour0 + 3600, hour0 + 50*3600, hour0 + 99999*3600}, 24},
+		{hour0 + 12_000_000, []int64{hour0 - 3600, hour0 + 13_000_000 - 13_000_000%3600}, 24},
+		{hour0 + 14_900_000, nil, 24},
+		{hour0 + 14_900_000_000, []int64{hour0}, 24},
+		{0, nil, 500},
+		{hour0 + 3*3600, nil, 1},
+	} {
+		e.exec(`DELETE FROM sync_dirty_hours; UPDATE sync_progress SET tick_watermark = ?`, c.watermark)
+		for _, h := range c.dirty {
+			e.exec(`INSERT INTO sync_dirty_hours VALUES (?)`, h)
+		}
+		got, err := e.worker.WaitingHours(e.ctx, c.limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := oldWaitingHours(t, e, c.limit)
+		if c.watermark < hour0+14_000_000 && len(got) != c.limit {
+			t.Fatalf("watermark %d: got %d hours, want %d (test data too sparse)", c.watermark, len(got), c.limit)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("watermark %d: seek selection %v, full scan %v", c.watermark, got, want)
+		}
+	}
+	// The seek is a range search on the ticks primary key, not a scan or sort.
+	rows, err := e.db.QueryContext(e.ctx, `EXPLAIN QUERY PLAN `+syncclient.NextTickSQL, hour0, hour0+1_000_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	joined := strings.Join(plan, "; ")
+	if !strings.Contains(joined, "SEARCH ticks USING") || !strings.Contains(joined, "sqlite_autoindex_ticks_1") ||
+		strings.Contains(joined, "SCAN") || strings.Contains(joined, "TEMP B-TREE") {
+		t.Fatalf("tick seek plan %q is not an index range search", joined)
+	}
+}
+
+func TestFlushSplitsRequestsOverSizeLimit(t *testing.T) {
+	e := newSyncEnv(t)
+	e.configure()
+	// Worst case: every other 5 s slot belongs to one of two companies, so no
+	// spans merge and each hour carries 720 of them.
+	e.exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO ticks SELECT ? + i * 5, 1, 1 + i % 2 FROM n`, 24*720-1, hour0)
+	if n := e.flush(); n != 24 {
+		t.Fatalf("sent %d hours, want 24", n)
+	}
+	reqs := e.pushes()
+	if len(reqs) < 2 {
+		t.Fatalf("%d request: 24 fragmented hours were not split", len(reqs))
+	}
+	var hours int
+	for _, r := range reqs {
+		if size := proto.Size(r); size > 200*1024 {
+			t.Fatalf("request of %d bytes exceeds the 200 KiB guard", size)
+		}
+		hours += len(r.Hours)
+	}
+	if hours != 24 {
+		t.Fatalf("%d hours across requests", hours)
+	}
+	for h := range int64(24) {
+		e.requireInSync(hour0 + h*3600)
+	}
+	if wm, _, _ := e.progress(); wm != hour0+24*720*5-5 {
+		t.Fatalf("watermark %d", wm)
+	}
+	if n := e.flush(); n != 0 {
+		t.Fatalf("resent %d", n)
 	}
 }

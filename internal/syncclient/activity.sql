@@ -32,6 +32,8 @@ DROP TRIGGER IF EXISTS sync_tick_insert;
 DROP TRIGGER IF EXISTS sync_tick_retag;
 DROP TRIGGER IF EXISTS sync_tick_delete;
 DROP TRIGGER IF EXISTS sync_project_changed;
+DROP TRIGGER IF EXISTS sync_tick_backfill;
+DROP TRIGGER IF EXISTS sync_company_renamed;
 
 -- A tick covers [ts, ts+interval), so it can reach into the next UTC hour;
 -- both hours are marked.
@@ -64,4 +66,32 @@ BEGIN
     FROM ticks, sync_state s
     WHERE project_id = NEW.id
         AND ts <= (SELECT max(tick_watermark, claimed_through) FROM sync_progress);
+END;
+
+-- A tick inserted at or below the watermark (the daemon writes catch-up slots
+-- after the newest tick; transcript import backfills old time) would never be
+-- seen by the watermark scan. In-order ticks fail the WHEN test after a
+-- one-row read and write nothing.
+CREATE TRIGGER sync_tick_backfill AFTER INSERT ON ticks
+WHEN NEW.ts <= (SELECT max(tick_watermark, claimed_through) FROM sync_progress)
+BEGIN
+    INSERT OR IGNORE INTO sync_dirty_hours VALUES (NEW.ts - NEW.ts % 3600);
+    INSERT OR IGNORE INTO sync_dirty_hours
+    SELECT (NEW.ts + interval - 1) - (NEW.ts + interval - 1) % 3600 FROM sync_state;
+END;
+
+-- Spans are keyed by company name, so a rename invalidates every uploaded
+-- hour in which the company has time.
+CREATE TRIGGER sync_company_renamed AFTER UPDATE OF name ON companies
+WHEN NEW.name <> OLD.name
+BEGIN
+    INSERT OR IGNORE INTO sync_dirty_hours
+    SELECT DISTINCT t.ts - t.ts % 3600 FROM ticks t JOIN projects p ON p.id = t.project_id
+    WHERE p.company_id = NEW.id
+        AND t.ts <= (SELECT max(tick_watermark, claimed_through) FROM sync_progress);
+    INSERT OR IGNORE INTO sync_dirty_hours
+    SELECT DISTINCT (t.ts + s.interval - 1) - (t.ts + s.interval - 1) % 3600
+    FROM ticks t JOIN projects p ON p.id = t.project_id, sync_state s
+    WHERE p.company_id = NEW.id
+        AND t.ts <= (SELECT max(tick_watermark, claimed_through) FROM sync_progress);
 END;

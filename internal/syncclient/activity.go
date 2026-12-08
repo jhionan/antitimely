@@ -11,6 +11,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/rian/antitimely/internal/activity"
 	v1 "github.com/rian/antitimely/internal/syncapi/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -24,20 +25,67 @@ const (
 	finishTimeout    = 10 * time.Second
 )
 
-// hoursWaitingSQL lists, unordered and without duplicates, the UTC hours that
-// need (re)uploading: hours marked dirty by an edit, plus the hours of ticks
-// newer than the watermark. A tick covers [ts, ts+interval) so it can spill
-// into the next hour, which therefore counts as waiting too. Arguments: the
-// lower and upper bound of valid hour starts, then the same bounds for ticks.
-const hoursWaitingSQL = `
-	SELECT hour_start FROM sync_dirty_hours WHERE hour_start BETWEEN ?1 AND ?2
-	UNION
-	SELECT ts - ts % 3600 FROM ticks, sync_progress p
-	WHERE ts > p.tick_watermark AND ts BETWEEN ?1 AND ?3
-	UNION
-	SELECT (ts + s.interval - 1) - (ts + s.interval - 1) % 3600
-	FROM ticks, sync_progress p, sync_state s
-	WHERE ts > p.tick_watermark AND ts BETWEEN ?1 AND ?3`
+const (
+	// nextTickSQL finds the first tick in a range with one index seek on the
+	// (ts, observation_id) primary key.
+	nextTickSQL = `SELECT ts FROM ticks WHERE ts >= ?1 AND ts <= ?2 ORDER BY ts LIMIT 1`
+	// spillSQL asks whether any tick in [?1, ?2) exists.
+	spillSQL = `SELECT 1 FROM ticks WHERE ts >= ?1 AND ts < ?2 LIMIT 1`
+
+	maxRequestBytes = 200 * 1024 // the server reads at most 256 KiB per request
+	maxPending      = 10000      // Status.Pending counts hours up to this cap
+)
+
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// waitingHours returns up to limit of the lowest UTC hour starts that need
+// (re)uploading, ascending: hours marked dirty by an edit, plus the hours of
+// ticks newer than the watermark. A tick covers [ts, ts+tickSec) so it can
+// spill into the next hour, which then counts as waiting too. Ticks are found
+// by index seeks, one per waiting hour, not by scanning everything above the
+// watermark.
+func waitingHours(ctx context.Context, q queryer, watermark, tickSec int64, limit int) ([]int64, error) {
+	dirty, err := queryInt64s(ctx, q, `SELECT hour_start FROM sync_dirty_hours WHERE hour_start BETWEEN ? AND ? ORDER BY hour_start LIMIT ?`,
+		minTickTS, maxUnix-secondsPerHour, limit)
+	if err != nil {
+		return nil, err
+	}
+	var fromTicks []int64
+	add := func(h int64) {
+		if n := len(fromTicks); n == 0 || fromTicks[n-1] != h {
+			fromTicks = append(fromTicks, h)
+		}
+	}
+	for from := max(watermark+1, minTickTS); len(fromTicks) < limit; {
+		var ts int64
+		if err := q.QueryRowContext(ctx, nextTickSQL, from, maxTickTS).Scan(&ts); errors.Is(err, sql.ErrNoRows) {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		hour := ts - ts%secondsPerHour
+		add(hour)
+		var one int
+		err := q.QueryRowContext(ctx, spillSQL, max(hour+secondsPerHour-tickSec+1, watermark+1, hour), hour+secondsPerHour).Scan(&one)
+		switch {
+		case err == nil:
+			add(hour + secondsPerHour)
+		case !errors.Is(err, sql.ErrNoRows):
+			return nil, err
+		}
+		from = hour + secondsPerHour
+	}
+	all := slices.Concat(dirty, fromTicks)
+	slices.Sort(all)
+	all = slices.Compact(all)
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	return all, nil
+}
 
 // SetInputCompany installs the function that maps a human input's working
 // directory and session to a company name. Without it inputs are not uploaded.
@@ -120,8 +168,7 @@ func (w *Worker) claim(ctx context.Context) (*claim, error) {
 	if err := tx.QueryRowContext(ctx, `SELECT interval FROM sync_state WHERE singleton = 1`).Scan(&tickSec); err != nil {
 		return nil, err
 	}
-	starts, err := queryInt64s(ctx, tx, `SELECT hour_start FROM (`+hoursWaitingSQL+`) ORDER BY hour_start LIMIT ?4`,
-		minTickTS, maxUnix-secondsPerHour, maxTickTS, hoursPerRequest)
+	starts, err := waitingHours(ctx, tx, watermark, tickSec, hoursPerRequest)
 	if err != nil {
 		return nil, err
 	}
@@ -134,8 +181,7 @@ func (w *Worker) claim(ctx context.Context) (*claim, error) {
 	if len(starts) == 0 && len(rows) == 0 {
 		return nil, nil
 	}
-	c := &claim{newWatermark: watermark, newInputRowID: inputWatermark,
-		more: len(starts) == hoursPerRequest || len(rows) == inputsPerRequest}
+	c := &claim{newWatermark: watermark, newInputRowID: inputWatermark}
 	for _, h := range starts {
 		hour, err := hourActivity(ctx, tx, h, tickSec)
 		if err != nil {
@@ -143,12 +189,21 @@ func (w *Worker) claim(ctx context.Context) (*claim, error) {
 		}
 		c.hours = append(c.hours, hour)
 	}
+	// A fragmented hour (alternating tick/no tick, two companies) is a few
+	// kilobytes; 24 of them could outgrow the server's read limit. Halve the
+	// request until it fits. The hours left out stay waiting.
+	partial := len(starts) == hoursPerRequest
+	for len(c.hours) > 1 && proto.Size(&v1.PushActivityRequest{DeviceId: w.device, Hours: c.hours}) > maxRequestBytes {
+		n := len(c.hours) / 2
+		c.hours, starts, partial = c.hours[:n], starts[:n], true
+	}
+	c.more = partial || len(rows) == inputsPerRequest
 	if len(starts) > 0 {
 		// Claim the hours and persist the next revision. The watermark moves
 		// only after the push; claimed_through lets triggers see edits to the
 		// ticks this request already covers.
 		limit := maxTickTS
-		if len(starts) == hoursPerRequest {
+		if partial {
 			// The last hour may hold ticks that spill into an hour that was
 			// not claimed; leave those above the watermark for the next round.
 			limit = starts[len(starts)-1] + secondsPerHour - tickSec
@@ -181,13 +236,20 @@ func (w *Worker) claim(ctx context.Context) (*claim, error) {
 	}
 	// Resolve companies only after the connection is back in the pool: the
 	// resolver is free to read the database.
+	budget := maxRequestBytes - proto.Size(&v1.PushActivityRequest{DeviceId: w.device, Hours: c.hours})
 	for _, in := range rows {
-		c.newInputRowID = max(c.newInputRowID, in.rowID)
 		company := resolve(in.cwd, in.session)
-		if company == "" || len(company) > maxCompanyBytes || in.ts <= 0 || in.ts >= maxUnix {
-			continue
+		if company != "" && len(company) <= maxCompanyBytes && in.ts > 0 && in.ts < maxUnix {
+			input := &v1.HumanInput{Company: company, TsUnix: in.ts}
+			cost := proto.Size(input) + 3 // tag and length prefix
+			if cost > budget {
+				c.more = true // this input and the rest wait for the next request
+				break
+			}
+			budget -= cost
+			c.inputs = append(c.inputs, input)
 		}
-		c.inputs = append(c.inputs, &v1.HumanInput{Company: company, TsUnix: in.ts})
+		c.newInputRowID = in.rowID
 	}
 	return c, nil
 }
@@ -296,7 +358,7 @@ func (w *Worker) finish(ctx context.Context, c *claim, pushErr error) error {
 	return tx.Commit()
 }
 
-func queryInt64s(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int64, error) {
+func queryInt64s(ctx context.Context, tx queryer, query string, args ...any) ([]int64, error) {
 	r, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -313,9 +375,16 @@ func queryInt64s(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]
 	return out, r.Err()
 }
 
-// pendingHours counts the hours waiting to upload.
-func (w *Worker) pendingHours(ctx context.Context) (n int64, err error) {
-	err = w.db.QueryRowContext(ctx, `SELECT count(*) FROM (`+hoursWaitingSQL+`)`,
-		minTickTS, maxUnix-secondsPerHour, maxTickTS).Scan(&n)
-	return n, err
+// pendingHours counts the hours waiting to upload, up to maxPending: counting
+// is one index seek per hour, so it stays bounded after a long outage.
+func (w *Worker) pendingHours(ctx context.Context) (int64, error) {
+	var watermark, tickSec int64
+	if err := w.db.QueryRowContext(ctx, `SELECT tick_watermark FROM sync_progress WHERE singleton = 1`).Scan(&watermark); err != nil {
+		return 0, err
+	}
+	if err := w.db.QueryRowContext(ctx, `SELECT interval FROM sync_state WHERE singleton = 1`).Scan(&tickSec); err != nil {
+		return 0, err
+	}
+	hours, err := waitingHours(ctx, w.db, watermark, tickSec, maxPending)
+	return int64(len(hours)), err
 }

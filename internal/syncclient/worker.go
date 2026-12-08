@@ -59,7 +59,8 @@ type Worker struct {
 }
 
 type Status struct {
-	Configured      bool
+	Configured bool
+	// Pending is the number of UTC hours waiting to upload, counted up to 10000.
 	Pending         int64
 	LastSuccessUnix int64
 	Error           string
