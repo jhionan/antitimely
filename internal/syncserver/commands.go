@@ -3,14 +3,13 @@ package syncserver
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
-	"slices"
 	"sync"
 	"time"
 
 	"connectrpc.com/connect"
 	v1 "github.com/rian/antitimely/internal/syncapi/v1"
-	"github.com/rian/antitimely/internal/syncapi/v1/syncv1connect"
 )
 
 // heartbeatEvery is how often an idle command stream is pinged; tests shorten it.
@@ -109,6 +108,7 @@ func (s *Service) WatchCommands(ctx context.Context, req *connect.Request[v1.Wat
 	if err != nil {
 		return err
 	}
+	setDeadlines(ctx, time.Time{}) // authenticated and long-lived by design
 	c := &streamConn{device: device, ch: make(chan *v1.Command, streamBuffer), done: make(chan struct{})}
 	if !s.hub.register(c) {
 		return connect.NewError(connect.CodeUnavailable, errors.New("server shutting down"))
@@ -173,11 +173,9 @@ func (s *Service) RequestSync(ctx context.Context, req *connect.Request[v1.Reque
 	if err != nil {
 		return nil, err
 	}
-	timeout := int(req.Msg.TimeoutSeconds)
-	if timeout == 0 {
-		timeout = defaultSyncTimeout
-	}
-	timeout = min(max(timeout, 1), maxSyncTimeout)
+	timeout := clampSyncTimeout(req.Msg.TimeoutSeconds)
+	// The body is fully read; bound the connection by this call's own wait.
+	setDeadlines(ctx, time.Now().Add(timeout+syncDeadlineMargin))
 	targets, err := s.syncTargets(ctx, device, account)
 	if err != nil {
 		return nil, err
@@ -216,7 +214,7 @@ func (s *Service) RequestSync(ctx context.Context, req *connect.Request[v1.Reque
 		s.hub.mu.Unlock()
 	}()
 
-	timer := time.NewTimer(time.Duration(timeout) * time.Second)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case <-r.done:
@@ -287,22 +285,42 @@ func (s *Service) awaitingAck(request, device string) bool {
 	return r != nil && r.awaiting[device] != nil
 }
 
-// longLived are the procedures that legitimately outlast http.Server's
-// per-request read and write timeouts.
-var longLived = []string{
-	syncv1connect.SyncServiceWatchCommandsProcedure,
-	syncv1connect.SyncServiceRequestSyncProcedure,
+type writerKey struct{}
+
+// syncDeadlineMargin is slack added to a RequestSync's own timeout before the
+// connection deadline; tests shorten it.
+var syncDeadlineMargin = 10 * time.Second
+
+// withWriter makes the response writer reachable from handlers, which have no
+// ResponseWriter of their own. It changes no deadline: the server's read and
+// write timeouts keep guarding unauthenticated requests.
+func withWriter(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), writerKey{}, w)))
+	})
 }
 
-// clearDeadlines lets a long-lived procedure run past the server-wide
-// ReadTimeout and WriteTimeout, which would otherwise cut the stream.
-func clearDeadlines(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if slices.Contains(longLived, r.URL.Path) {
-			rc := http.NewResponseController(w)
-			_ = rc.SetReadDeadline(time.Time{})
-			_ = rc.SetWriteDeadline(time.Time{})
+// setDeadlines sets the connection's read and write deadlines for the request
+// in ctx; the zero time clears them. It is best effort: writers that cannot
+// move deadlines (http.ErrNotSupported) keep the server's own.
+func setDeadlines(ctx context.Context, deadline time.Time) {
+	w, ok := ctx.Value(writerKey{}).(http.ResponseWriter)
+	if !ok {
+		return
+	}
+	rc := http.NewResponseController(w)
+	for _, set := range []func(time.Time) error{rc.SetReadDeadline, rc.SetWriteDeadline} {
+		if err := set(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			slog.Warn("could not set connection deadline", "error", err)
 		}
-		next.ServeHTTP(w, r)
-	})
+	}
+}
+
+// clampSyncTimeout maps a requested RequestSync timeout in seconds to the wait
+// used: 0 means 30 s, anything else is limited to 1..120 s.
+func clampSyncTimeout(seconds int32) time.Duration {
+	if seconds == 0 {
+		seconds = defaultSyncTimeout
+	}
+	return time.Duration(min(max(seconds, 1), maxSyncTimeout)) * time.Second
 }

@@ -2,7 +2,11 @@ package syncserver
 
 import (
 	"context"
+	"io"
+	"net"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,12 +98,18 @@ func statusOf(t *testing.T, res *v1.RequestSyncResponse, device string) *v1.Devi
 // limitedClient serves svc behind http.Server timeouts like the production server.
 func limitedClient(t *testing.T, svc *Service, limit time.Duration) syncv1connect.SyncServiceClient {
 	t.Helper()
+	host := limitedHost(t, svc, limit)
+	return syncv1connect.NewSyncServiceClient(host.Client(), host.URL)
+}
+
+func limitedHost(t *testing.T, svc *Service, limit time.Duration) *httptest.Server {
+	t.Helper()
 	host := httptest.NewUnstartedServer(svc.Handler())
 	host.Config.WriteTimeout = limit
 	host.Config.ReadTimeout = limit
 	host.Start()
 	t.Cleanup(host.Close)
-	return syncv1connect.NewSyncServiceClient(host.Client(), host.URL)
+	return host
 }
 
 func TestWatchCommandsReceivesSyncNowAndHeartbeat(t *testing.T) {
@@ -351,5 +361,101 @@ func TestRequestSyncTargetsOnlyOwnLiveDevices(t *testing.T) {
 	}
 	if len(res.Devices) != 0 {
 		t.Fatalf("devices = %v (stranger %s)", res.Devices, other.Msg.DeviceId)
+	}
+}
+
+// An unauthenticated client that trickles a request body must be cut off by
+// the server's own timeouts: the deadlines are only cleared after auth.
+func TestUnauthenticatedLongLivedRequestsHitServerTimeouts(t *testing.T) {
+	e := newActivityEnv(t)
+	host := limitedHost(t, e.svc, 300*time.Millisecond)
+	for _, procedure := range []string{syncv1connect.SyncServiceWatchCommandsProcedure, syncv1connect.SyncServiceRequestSyncProcedure} {
+		t.Run(strings.TrimPrefix(procedure, "/antitimely.sync.v1.SyncService/"), func(t *testing.T) {
+			conn, err := net.Dial("tcp", host.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			// Headers promise a 100-byte body; only one byte ever arrives.
+			if _, err := io.WriteString(conn, "POST "+procedure+" HTTP/1.1\r\nHost: x\r\nContent-Type: application/connect+json\r\nContent-Length: 100\r\n\r\n{"); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			conn.SetReadDeadline(start.Add(5 * time.Second))
+			_, err = io.Copy(io.Discard, conn)
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				t.Fatalf("connection still open after %v", time.Since(start))
+			}
+			if d := time.Since(start); d > 2*time.Second {
+				t.Fatalf("server took %v to cut the connection", d)
+			}
+		})
+	}
+}
+
+func TestRequestSyncBoundedByTimeoutPlusMargin(t *testing.T) {
+	old := syncDeadlineMargin
+	syncDeadlineMargin = 300 * time.Millisecond
+	t.Cleanup(func() { syncDeadlineMargin = old })
+	e := newActivityEnv(t)
+	client := limitedClient(t, e.svc, 300*time.Millisecond)
+	watch(t, client, e.b) // connected, never acks
+	start := time.Now()
+	res, err := e.request(client, e.a, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 900*time.Millisecond || d > 2*time.Second {
+		t.Fatalf("waited %v", d)
+	}
+	if st := statusOf(t, res, e.b.DeviceId); !st.Connected || st.Acked {
+		t.Fatalf("status = %v", st)
+	}
+}
+
+type deadlineRecorder struct {
+	http.ResponseWriter
+	read, write []time.Time
+}
+
+func (d *deadlineRecorder) SetReadDeadline(t time.Time) error { d.read = append(d.read, t); return nil }
+func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error {
+	d.write = append(d.write, t)
+	return nil
+}
+
+func TestDeadlinesMovedOnlyByHandlersAfterAuth(t *testing.T) {
+	rec := &deadlineRecorder{ResponseWriter: httptest.NewRecorder()}
+	var seen context.Context
+	withWriter(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen = r.Context() })).
+		ServeHTTP(rec, httptest.NewRequest("POST", syncv1connect.SyncServiceWatchCommandsProcedure, nil))
+	if len(rec.read)+len(rec.write) != 0 {
+		t.Fatalf("wrapper moved deadlines: %v %v", rec.read, rec.write)
+	}
+	limit := time.Now().Add(time.Minute)
+	setDeadlines(seen, limit)
+	setDeadlines(seen, time.Time{})
+	if len(rec.read) != 2 || len(rec.write) != 2 || !rec.read[0].Equal(limit) || !rec.write[0].Equal(limit) || !rec.read[1].IsZero() || !rec.write[1].IsZero() {
+		t.Fatalf("deadlines = %v %v", rec.read, rec.write)
+	}
+	setDeadlines(context.Background(), limit) // no writer in context: no-op
+}
+
+func TestClampSyncTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		in   int32
+		want time.Duration
+	}{
+		{0, 30 * time.Second},
+		{-5, time.Second},
+		{1, time.Second},
+		{45, 45 * time.Second},
+		{120, 120 * time.Second},
+		{121, 120 * time.Second},
+		{1 << 30, 120 * time.Second},
+	} {
+		if got := clampSyncTimeout(tc.in); got != tc.want {
+			t.Errorf("clampSyncTimeout(%d) = %v, want %v", tc.in, got, tc.want)
+		}
 	}
 }

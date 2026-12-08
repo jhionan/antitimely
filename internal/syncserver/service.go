@@ -53,7 +53,7 @@ func (s *Service) Handler(extensions ...*ClickUpService) http.Handler {
 		connect.WithReadMaxBytes(256*1024),
 	)
 	mux := http.NewServeMux()
-	mux.Handle(path, clearDeadlines(handler))
+	mux.Handle(path, withWriter(handler))
 	for _, extension := range extensions {
 		path, handler := syncv1connect.NewClickUpServiceHandler(extension, connect.WithReadMaxBytes(16*1024))
 		mux.Handle(path, handler)
