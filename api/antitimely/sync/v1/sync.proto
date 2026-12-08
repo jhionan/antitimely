@@ -12,6 +12,11 @@ service SyncService {
   rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
   rpc LinkProject(LinkProjectRequest) returns (LinkProjectResponse);
   rpc Totals(TotalsRequest) returns (TotalsResponse);
+  rpc PushActivity(PushActivityRequest) returns (PushActivityResponse);
+  rpc CompanyActivity(CompanyActivityRequest) returns (CompanyActivityResponse);
+  rpc WatchCommands(WatchCommandsRequest) returns (stream Command);
+  rpc RequestSync(RequestSyncRequest) returns (RequestSyncResponse);
+  rpc AckSync(AckSyncRequest) returns (AckSyncResponse);
 }
 
 message HealthRequest {}
@@ -75,6 +80,72 @@ message ProjectTotal {
   string key = 1;
   int64 seconds = 2;
 }
+
+// Per-hour activity pushed by a device, grouped by company.
+message Span {
+  int64 start_unix = 1;
+  int64 end_unix = 2;
+}
+message CompanySpans {
+  string company = 1;
+  repeated Span spans = 2;
+}
+message HourActivity {
+  int64 hour_start_unix = 1;
+  int64 revision = 2;
+  int64 untagged_seconds = 3;
+  repeated CompanySpans companies = 4;
+}
+message HumanInput {
+  string company = 1;
+  int64 ts_unix = 2;
+}
+message PushActivityRequest {
+  string device_id = 1;
+  repeated HourActivity hours = 2;
+  repeated HumanInput inputs = 3;
+}
+message PushActivityResponse {}
+
+message CompanyActivityRequest {
+  string company = 1;
+  int64 start_unix = 2;
+  int64 end_unix = 3;
+  string exclude_device_id = 4;
+  int64 late_before_unix = 5;
+  int64 late_changed_after_unix = 6;
+}
+message DeviceActivity {
+  string device_id = 1;
+  string device_name = 2;
+  repeated Span spans = 3;
+  repeated int64 input_ts_unix = 4;
+  int64 untagged_seconds = 5;
+  int64 late_seconds = 6;
+}
+message CompanyActivityResponse { repeated DeviceActivity devices = 1; }
+
+message WatchCommandsRequest {}
+message Command {
+  oneof kind {
+    SyncNow sync_now = 1;
+    Heartbeat heartbeat = 2;
+  }
+}
+message SyncNow { string request_id = 1; }
+message Heartbeat {}
+
+message RequestSyncRequest { int32 timeout_seconds = 1; }
+message DeviceSyncStatus {
+  string device_id = 1;
+  string device_name = 2;
+  bool connected = 3;
+  bool acked = 4;
+  int64 last_push_unix = 5;
+}
+message RequestSyncResponse { repeated DeviceSyncStatus devices = 1; }
+message AckSyncRequest { string request_id = 1; }
+message AckSyncResponse {}
 
 // Account credentials manage the connection, and device credentials read tasks.
 service ClickUpService {

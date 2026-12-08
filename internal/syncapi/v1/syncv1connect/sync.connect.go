@@ -52,6 +52,19 @@ const (
 	SyncServiceLinkProjectProcedure = "/antitimely.sync.v1.SyncService/LinkProject"
 	// SyncServiceTotalsProcedure is the fully-qualified name of the SyncService's Totals RPC.
 	SyncServiceTotalsProcedure = "/antitimely.sync.v1.SyncService/Totals"
+	// SyncServicePushActivityProcedure is the fully-qualified name of the SyncService's PushActivity
+	// RPC.
+	SyncServicePushActivityProcedure = "/antitimely.sync.v1.SyncService/PushActivity"
+	// SyncServiceCompanyActivityProcedure is the fully-qualified name of the SyncService's
+	// CompanyActivity RPC.
+	SyncServiceCompanyActivityProcedure = "/antitimely.sync.v1.SyncService/CompanyActivity"
+	// SyncServiceWatchCommandsProcedure is the fully-qualified name of the SyncService's WatchCommands
+	// RPC.
+	SyncServiceWatchCommandsProcedure = "/antitimely.sync.v1.SyncService/WatchCommands"
+	// SyncServiceRequestSyncProcedure is the fully-qualified name of the SyncService's RequestSync RPC.
+	SyncServiceRequestSyncProcedure = "/antitimely.sync.v1.SyncService/RequestSync"
+	// SyncServiceAckSyncProcedure is the fully-qualified name of the SyncService's AckSync RPC.
+	SyncServiceAckSyncProcedure = "/antitimely.sync.v1.SyncService/AckSync"
 	// ClickUpServiceBeginOAuthProcedure is the fully-qualified name of the ClickUpService's BeginOAuth
 	// RPC.
 	ClickUpServiceBeginOAuthProcedure = "/antitimely.sync.v1.ClickUpService/BeginOAuth"
@@ -87,6 +100,11 @@ type SyncServiceClient interface {
 	ListProjects(context.Context, *connect.Request[v1.ListProjectsRequest]) (*connect.Response[v1.ListProjectsResponse], error)
 	LinkProject(context.Context, *connect.Request[v1.LinkProjectRequest]) (*connect.Response[v1.LinkProjectResponse], error)
 	Totals(context.Context, *connect.Request[v1.TotalsRequest]) (*connect.Response[v1.TotalsResponse], error)
+	PushActivity(context.Context, *connect.Request[v1.PushActivityRequest]) (*connect.Response[v1.PushActivityResponse], error)
+	CompanyActivity(context.Context, *connect.Request[v1.CompanyActivityRequest]) (*connect.Response[v1.CompanyActivityResponse], error)
+	WatchCommands(context.Context, *connect.Request[v1.WatchCommandsRequest]) (*connect.ServerStreamForClient[v1.Command], error)
+	RequestSync(context.Context, *connect.Request[v1.RequestSyncRequest]) (*connect.Response[v1.RequestSyncResponse], error)
+	AckSync(context.Context, *connect.Request[v1.AckSyncRequest]) (*connect.Response[v1.AckSyncResponse], error)
 }
 
 // NewSyncServiceClient constructs a client for the antitimely.sync.v1.SyncService service. By
@@ -142,18 +160,53 @@ func NewSyncServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(syncServiceMethods.ByName("Totals")),
 			connect.WithClientOptions(opts...),
 		),
+		pushActivity: connect.NewClient[v1.PushActivityRequest, v1.PushActivityResponse](
+			httpClient,
+			baseURL+SyncServicePushActivityProcedure,
+			connect.WithSchema(syncServiceMethods.ByName("PushActivity")),
+			connect.WithClientOptions(opts...),
+		),
+		companyActivity: connect.NewClient[v1.CompanyActivityRequest, v1.CompanyActivityResponse](
+			httpClient,
+			baseURL+SyncServiceCompanyActivityProcedure,
+			connect.WithSchema(syncServiceMethods.ByName("CompanyActivity")),
+			connect.WithClientOptions(opts...),
+		),
+		watchCommands: connect.NewClient[v1.WatchCommandsRequest, v1.Command](
+			httpClient,
+			baseURL+SyncServiceWatchCommandsProcedure,
+			connect.WithSchema(syncServiceMethods.ByName("WatchCommands")),
+			connect.WithClientOptions(opts...),
+		),
+		requestSync: connect.NewClient[v1.RequestSyncRequest, v1.RequestSyncResponse](
+			httpClient,
+			baseURL+SyncServiceRequestSyncProcedure,
+			connect.WithSchema(syncServiceMethods.ByName("RequestSync")),
+			connect.WithClientOptions(opts...),
+		),
+		ackSync: connect.NewClient[v1.AckSyncRequest, v1.AckSyncResponse](
+			httpClient,
+			baseURL+SyncServiceAckSyncProcedure,
+			connect.WithSchema(syncServiceMethods.ByName("AckSync")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // syncServiceClient implements SyncServiceClient.
 type syncServiceClient struct {
-	health         *connect.Client[v1.HealthRequest, v1.HealthResponse]
-	registerDevice *connect.Client[v1.RegisterDeviceRequest, v1.RegisterDeviceResponse]
-	revokeDevice   *connect.Client[v1.RevokeDeviceRequest, v1.RevokeDeviceResponse]
-	push           *connect.Client[v1.PushRequest, v1.PushResponse]
-	listProjects   *connect.Client[v1.ListProjectsRequest, v1.ListProjectsResponse]
-	linkProject    *connect.Client[v1.LinkProjectRequest, v1.LinkProjectResponse]
-	totals         *connect.Client[v1.TotalsRequest, v1.TotalsResponse]
+	health          *connect.Client[v1.HealthRequest, v1.HealthResponse]
+	registerDevice  *connect.Client[v1.RegisterDeviceRequest, v1.RegisterDeviceResponse]
+	revokeDevice    *connect.Client[v1.RevokeDeviceRequest, v1.RevokeDeviceResponse]
+	push            *connect.Client[v1.PushRequest, v1.PushResponse]
+	listProjects    *connect.Client[v1.ListProjectsRequest, v1.ListProjectsResponse]
+	linkProject     *connect.Client[v1.LinkProjectRequest, v1.LinkProjectResponse]
+	totals          *connect.Client[v1.TotalsRequest, v1.TotalsResponse]
+	pushActivity    *connect.Client[v1.PushActivityRequest, v1.PushActivityResponse]
+	companyActivity *connect.Client[v1.CompanyActivityRequest, v1.CompanyActivityResponse]
+	watchCommands   *connect.Client[v1.WatchCommandsRequest, v1.Command]
+	requestSync     *connect.Client[v1.RequestSyncRequest, v1.RequestSyncResponse]
+	ackSync         *connect.Client[v1.AckSyncRequest, v1.AckSyncResponse]
 }
 
 // Health calls antitimely.sync.v1.SyncService.Health.
@@ -191,6 +244,31 @@ func (c *syncServiceClient) Totals(ctx context.Context, req *connect.Request[v1.
 	return c.totals.CallUnary(ctx, req)
 }
 
+// PushActivity calls antitimely.sync.v1.SyncService.PushActivity.
+func (c *syncServiceClient) PushActivity(ctx context.Context, req *connect.Request[v1.PushActivityRequest]) (*connect.Response[v1.PushActivityResponse], error) {
+	return c.pushActivity.CallUnary(ctx, req)
+}
+
+// CompanyActivity calls antitimely.sync.v1.SyncService.CompanyActivity.
+func (c *syncServiceClient) CompanyActivity(ctx context.Context, req *connect.Request[v1.CompanyActivityRequest]) (*connect.Response[v1.CompanyActivityResponse], error) {
+	return c.companyActivity.CallUnary(ctx, req)
+}
+
+// WatchCommands calls antitimely.sync.v1.SyncService.WatchCommands.
+func (c *syncServiceClient) WatchCommands(ctx context.Context, req *connect.Request[v1.WatchCommandsRequest]) (*connect.ServerStreamForClient[v1.Command], error) {
+	return c.watchCommands.CallServerStream(ctx, req)
+}
+
+// RequestSync calls antitimely.sync.v1.SyncService.RequestSync.
+func (c *syncServiceClient) RequestSync(ctx context.Context, req *connect.Request[v1.RequestSyncRequest]) (*connect.Response[v1.RequestSyncResponse], error) {
+	return c.requestSync.CallUnary(ctx, req)
+}
+
+// AckSync calls antitimely.sync.v1.SyncService.AckSync.
+func (c *syncServiceClient) AckSync(ctx context.Context, req *connect.Request[v1.AckSyncRequest]) (*connect.Response[v1.AckSyncResponse], error) {
+	return c.ackSync.CallUnary(ctx, req)
+}
+
 // SyncServiceHandler is an implementation of the antitimely.sync.v1.SyncService service.
 type SyncServiceHandler interface {
 	Health(context.Context, *connect.Request[v1.HealthRequest]) (*connect.Response[v1.HealthResponse], error)
@@ -200,6 +278,11 @@ type SyncServiceHandler interface {
 	ListProjects(context.Context, *connect.Request[v1.ListProjectsRequest]) (*connect.Response[v1.ListProjectsResponse], error)
 	LinkProject(context.Context, *connect.Request[v1.LinkProjectRequest]) (*connect.Response[v1.LinkProjectResponse], error)
 	Totals(context.Context, *connect.Request[v1.TotalsRequest]) (*connect.Response[v1.TotalsResponse], error)
+	PushActivity(context.Context, *connect.Request[v1.PushActivityRequest]) (*connect.Response[v1.PushActivityResponse], error)
+	CompanyActivity(context.Context, *connect.Request[v1.CompanyActivityRequest]) (*connect.Response[v1.CompanyActivityResponse], error)
+	WatchCommands(context.Context, *connect.Request[v1.WatchCommandsRequest], *connect.ServerStream[v1.Command]) error
+	RequestSync(context.Context, *connect.Request[v1.RequestSyncRequest]) (*connect.Response[v1.RequestSyncResponse], error)
+	AckSync(context.Context, *connect.Request[v1.AckSyncRequest]) (*connect.Response[v1.AckSyncResponse], error)
 }
 
 // NewSyncServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -251,6 +334,36 @@ func NewSyncServiceHandler(svc SyncServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(syncServiceMethods.ByName("Totals")),
 		connect.WithHandlerOptions(opts...),
 	)
+	syncServicePushActivityHandler := connect.NewUnaryHandler(
+		SyncServicePushActivityProcedure,
+		svc.PushActivity,
+		connect.WithSchema(syncServiceMethods.ByName("PushActivity")),
+		connect.WithHandlerOptions(opts...),
+	)
+	syncServiceCompanyActivityHandler := connect.NewUnaryHandler(
+		SyncServiceCompanyActivityProcedure,
+		svc.CompanyActivity,
+		connect.WithSchema(syncServiceMethods.ByName("CompanyActivity")),
+		connect.WithHandlerOptions(opts...),
+	)
+	syncServiceWatchCommandsHandler := connect.NewServerStreamHandler(
+		SyncServiceWatchCommandsProcedure,
+		svc.WatchCommands,
+		connect.WithSchema(syncServiceMethods.ByName("WatchCommands")),
+		connect.WithHandlerOptions(opts...),
+	)
+	syncServiceRequestSyncHandler := connect.NewUnaryHandler(
+		SyncServiceRequestSyncProcedure,
+		svc.RequestSync,
+		connect.WithSchema(syncServiceMethods.ByName("RequestSync")),
+		connect.WithHandlerOptions(opts...),
+	)
+	syncServiceAckSyncHandler := connect.NewUnaryHandler(
+		SyncServiceAckSyncProcedure,
+		svc.AckSync,
+		connect.WithSchema(syncServiceMethods.ByName("AckSync")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/antitimely.sync.v1.SyncService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case SyncServiceHealthProcedure:
@@ -267,6 +380,16 @@ func NewSyncServiceHandler(svc SyncServiceHandler, opts ...connect.HandlerOption
 			syncServiceLinkProjectHandler.ServeHTTP(w, r)
 		case SyncServiceTotalsProcedure:
 			syncServiceTotalsHandler.ServeHTTP(w, r)
+		case SyncServicePushActivityProcedure:
+			syncServicePushActivityHandler.ServeHTTP(w, r)
+		case SyncServiceCompanyActivityProcedure:
+			syncServiceCompanyActivityHandler.ServeHTTP(w, r)
+		case SyncServiceWatchCommandsProcedure:
+			syncServiceWatchCommandsHandler.ServeHTTP(w, r)
+		case SyncServiceRequestSyncProcedure:
+			syncServiceRequestSyncHandler.ServeHTTP(w, r)
+		case SyncServiceAckSyncProcedure:
+			syncServiceAckSyncHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -302,6 +425,26 @@ func (UnimplementedSyncServiceHandler) LinkProject(context.Context, *connect.Req
 
 func (UnimplementedSyncServiceHandler) Totals(context.Context, *connect.Request[v1.TotalsRequest]) (*connect.Response[v1.TotalsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("antitimely.sync.v1.SyncService.Totals is not implemented"))
+}
+
+func (UnimplementedSyncServiceHandler) PushActivity(context.Context, *connect.Request[v1.PushActivityRequest]) (*connect.Response[v1.PushActivityResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("antitimely.sync.v1.SyncService.PushActivity is not implemented"))
+}
+
+func (UnimplementedSyncServiceHandler) CompanyActivity(context.Context, *connect.Request[v1.CompanyActivityRequest]) (*connect.Response[v1.CompanyActivityResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("antitimely.sync.v1.SyncService.CompanyActivity is not implemented"))
+}
+
+func (UnimplementedSyncServiceHandler) WatchCommands(context.Context, *connect.Request[v1.WatchCommandsRequest], *connect.ServerStream[v1.Command]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("antitimely.sync.v1.SyncService.WatchCommands is not implemented"))
+}
+
+func (UnimplementedSyncServiceHandler) RequestSync(context.Context, *connect.Request[v1.RequestSyncRequest]) (*connect.Response[v1.RequestSyncResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("antitimely.sync.v1.SyncService.RequestSync is not implemented"))
+}
+
+func (UnimplementedSyncServiceHandler) AckSync(context.Context, *connect.Request[v1.AckSyncRequest]) (*connect.Response[v1.AckSyncResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("antitimely.sync.v1.SyncService.AckSync is not implemented"))
 }
 
 // ClickUpServiceClient is a client for the antitimely.sync.v1.ClickUpService service.

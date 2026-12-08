@@ -1,4 +1,4 @@
-.PHONY: build test sqlc install rebuild uninstall status clean help
+.PHONY: build test sqlc proto install rebuild uninstall status clean help
 
 BIN := ./antitimely
 
@@ -15,6 +15,7 @@ help:
 	@echo "  make build      build the binary at $(BIN)"
 	@echo "  make test       run go test ./... -count=1"
 	@echo "  make sqlc       regenerate internal/store from schema.sql/queries.sql"
+	@echo "  make proto      regenerate internal/syncapi from api/ (needs network for buf)"
 	@echo "  make install    build + install launch agent (first-time setup)"
 	@echo "  make rebuild    build + restart the running launch agent"
 	@echo "  make uninstall  stop and remove the launch agent"
@@ -36,6 +37,9 @@ test:
 
 sqlc:
 	sqlc generate
+
+proto:
+	go run github.com/bufbuild/buf/cmd/buf@v1.50.0 generate
 
 install: build
 	$(BIN) install-launch-agent

@@ -29,7 +29,12 @@ var (
 	validGroup = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 )
 
-type Service struct{ db *sql.DB }
+// Service embeds the unimplemented handler so RPCs added to the contract
+// before their implementation answer CodeUnimplemented instead of breaking the build.
+type Service struct {
+	syncv1connect.UnimplementedSyncServiceHandler
+	db *sql.DB
+}
 
 func New(db *sql.DB) *Service { return &Service{db: db} }
 
