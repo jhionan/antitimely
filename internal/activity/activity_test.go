@@ -140,7 +140,7 @@ func TestGridTicksMinimumOneTick(t *testing.T) {
 	if !reflect.DeepEqual(got, []int64{100}) {
 		t.Fatalf("got %v", got)
 	}
-	// exactly half rounds up: L=2.5 not integral; L=5/2 with tickSec 4 => L=2 -> 0.5 -> 1
+	// round-half-up: L=6, tickSec=4 -> 1.5 -> 2 ticks
 	if got := GridTicks([]Span{{0, 6}}, 4); !reflect.DeepEqual(got, []int64{0, 4}) {
 		t.Fatalf("L=6/4=1.5 should round up to 2: got %v", got)
 	}
@@ -237,5 +237,87 @@ func TestSplitByDayCrossesMidnightBothZones(t *testing.T) {
 func TestSplitByDayEmpty(t *testing.T) {
 	if got := SplitByDay(nil, time.UTC); len(got) != 0 {
 		t.Fatalf("want empty, got %v", got)
+	}
+}
+
+func TestUnionLeavesInputUnchanged(t *testing.T) {
+	a := []Span{{50, 60}, {0, 10}, {5, 20}}
+	b := []Span{{15, 30}}
+	aCopy, bCopy := slices.Clone(a), slices.Clone(b)
+	_ = Union(a, b)
+	if !reflect.DeepEqual(a, aCopy) || !reflect.DeepEqual(b, bCopy) {
+		t.Fatalf("inputs mutated: a=%v b=%v", a, b)
+	}
+}
+
+func TestUnionNestedAndInvalidSpans(t *testing.T) {
+	got := Union([]Span{{0, 100}, {10, 20}, {30, 40}, {50, 50}, {70, 60}, {100, 110}})
+	want := []Span{{0, 110}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	if got := Union([]Span{{5, 5}, {9, 3}}); got != nil {
+		t.Fatalf("only invalid spans: want nil, got %v", got)
+	}
+}
+
+func TestSplitHoursNegativeEpoch(t *testing.T) {
+	got := SplitHours([]Span{{-10, 10}})
+	want := map[int64][]Span{
+		-3600: {{-10, 0}},
+		0:     {{0, 10}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+// Zones whose spring-forward gap starts at local midnight: the next local
+// midnight does not exist, and time.Date resolves it to an instant before the
+// current position. SplitByDay must still terminate and not lose seconds.
+func TestSplitByDayMidnightDSTGap(t *testing.T) {
+	cases := []struct {
+		zone       string
+		start, end time.Time
+		want       map[string]int64
+	}{
+		{
+			// Gap 2018-03-11 00:00 -> 01:00 (UTC-5 -> UTC-4); 03-11 is a 23-hour day.
+			"America/Havana",
+			time.Date(2018, 3, 10, 0, 0, 0, 0, time.UTC),
+			time.Date(2018, 3, 12, 0, 0, 0, 0, time.UTC),
+			map[string]int64{"2018-03-09": 18000, "2018-03-10": 86400, "2018-03-11": 68400},
+		},
+		{
+			// Gap 2018-11-04 00:00 -> 01:00 (UTC-3 -> UTC-2); 11-04 is a 23-hour day.
+			"America/Sao_Paulo",
+			time.Date(2018, 11, 3, 0, 0, 0, 0, time.UTC),
+			time.Date(2018, 11, 5, 12, 0, 0, 0, time.UTC),
+			map[string]int64{"2018-11-02": 10800, "2018-11-03": 86400, "2018-11-04": 82800, "2018-11-05": 36000},
+		},
+	}
+	for _, c := range cases {
+		loc, err := time.LoadLocation(c.zone)
+		if err != nil {
+			t.Skip("tzdata unavailable:", err)
+		}
+		spans := []Span{{c.start.Unix(), c.end.Unix()}}
+		done := make(chan map[string]int64, 1)
+		go func() { done <- SplitByDay(spans, loc) }()
+		select {
+		case got := <-done:
+			var sum int64
+			for _, v := range got {
+				sum += v
+			}
+			if sum != Seconds(spans) {
+				t.Fatalf("%s: day totals %d != span length %d (%v)", c.zone, sum, Seconds(spans), got)
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("%s: got %v want %v", c.zone, got, c.want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: SplitByDay did not terminate", c.zone)
+		}
 	}
 }

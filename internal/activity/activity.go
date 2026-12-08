@@ -103,7 +103,8 @@ func Clip(spans []Span, from, to int64) []Span {
 // GridTicks turns spans back into tick timestamps: per span,
 // n = max(1, round-half-up(L/tickSec)) ticks at Start+k*tickSec.
 // For spans built from a single device's ticks on a tickSec grid this
-// reproduces exactly the original sorted unique ticks.
+// reproduces exactly the original sorted unique ticks. Callers should Clip
+// spans to the billing window first.
 func GridTicks(spans []Span, tickSec int) []int64 {
 	if tickSec <= 0 {
 		return nil
@@ -149,6 +150,17 @@ func SplitByDay(spans []Span, loc *time.Location) map[string]int64 {
 			t := time.Unix(cur, 0).In(loc)
 			y, m, d := t.Date()
 			next := time.Date(y, m, d+1, 0, 0, 0, 0, loc).Unix()
+			if next <= cur {
+				// The next local midnight falls in a DST gap, so time.Date
+				// resolved it to an instant at or before cur. The day then
+				// ends where the zone offset changes: the transition after
+				// cur. If that is unavailable, fall back to the span end so
+				// the loop always makes forward progress.
+				next = sp.End
+				if _, zoneEnd := t.ZoneBounds(); !zoneEnd.IsZero() && zoneEnd.Unix() > cur {
+					next = zoneEnd.Unix()
+				}
+			}
 			end := min(sp.End, next)
 			out[t.Format("2006-01-02")] += end - cur
 			cur = end
