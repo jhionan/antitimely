@@ -2,8 +2,12 @@ package syncclient
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"connectrpc.com/connect"
+	v1 "github.com/rian/antitimely/internal/syncapi/v1"
 )
 
 // NextTickSQL is the query that selects the next tick above a bound.
@@ -51,3 +55,31 @@ func SetTimings(t *testing.T, o Timings) {
 // SetFlushEvery replaces the flush cadence, bypassing the 15 s minimum that
 // Configure enforces.
 func (w *Worker) SetFlushEvery(d time.Duration) { w.flushEvery = d }
+
+// FlushTimed flushes like Flush, one chunk at a time, and returns the longest
+// time the local database connection was held by a single claim or finish
+// transaction. The push in between holds no connection.
+func (w *Worker) FlushTimed(ctx context.Context) (longestHold time.Duration, err error) {
+	w.flushMu.Lock()
+	defer w.flushMu.Unlock()
+	for {
+		start := time.Now()
+		c, err := w.claim(ctx)
+		longestHold = max(longestHold, time.Since(start))
+		if err != nil || c == nil {
+			return longestHold, err
+		}
+		if len(c.hours) > 0 || len(c.inputs) > 0 {
+			req := &v1.PushActivityRequest{DeviceId: w.device, Hours: c.hours, Inputs: c.inputs}
+			if _, err := w.client.PushActivity(ctx, Authorize(connect.NewRequest(req), w.token)); err != nil {
+				return longestHold, errors.Join(err, w.finish(ctx, c, err))
+			}
+		}
+		start = time.Now()
+		err = w.finish(ctx, c, nil)
+		longestHold = max(longestHold, time.Since(start))
+		if err != nil || !c.more {
+			return longestHold, err
+		}
+	}
+}

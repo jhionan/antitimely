@@ -1,4 +1,4 @@
-.PHONY: build test sqlc proto install rebuild uninstall status clean help
+.PHONY: build test bench-sync sqlc proto install rebuild uninstall status clean help
 
 BIN := ./antitimely
 
@@ -14,6 +14,7 @@ help:
 	@echo "Antitimely Makefile targets:"
 	@echo "  make build      build the binary at $(BIN)"
 	@echo "  make test       run go test ./... -count=1"
+	@echo "  make bench-sync run the sync overhead benchmark (CPU of sync on vs off)"
 	@echo "  make sqlc       regenerate internal/store from schema.sql/queries.sql"
 	@echo "  make proto      regenerate internal/syncapi from api/ (needs network for buf)"
 	@echo "  make install    build + install launch agent (first-time setup)"
@@ -34,6 +35,9 @@ build:
 
 test:
 	go test ./... -count=1
+
+bench-sync:
+	ANTITIMELY_SYNC_BENCH=1 go test ./internal/syncclient/ -run Budget -v -count=1
 
 sqlc:
 	sqlc generate

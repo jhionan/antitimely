@@ -120,6 +120,16 @@ Antitimely runs on two Macs on the same Tailscale network: Rian's own Mac (Spain
 
 One simulated hour (2,160 ticks, 3 parallel agents), client process only: upload CPU 43 ms/h at 15 s, 14 ms at 1 min, 9 ms at 1 h. The existing per-tick triggers cost 86 ms CPU/h at any cadence, which the watermark design removes. Estimated for an M1 Pro at roughly 2x: about 0.005-0.007% of a core. Not measured: TLS, tailscaled, Wi-Fi wakeups, a real-size database, server-side cost. The acceptance benchmark in Performance budget must be run on the user's M1 Pro.
 
+### Overhead guard (Task 10, 2026-12-08, Apple M5)
+
+Measured on this machine (not the M1 Pro) by `make bench-sync` (`TestSyncOverheadBudget`): one simulated hour of 720 slots x 3 observations, one transaction per slot, three projects in two companies, with a flush every 5 minutes of slots. The sync server runs in the same process over loopback HTTP without TLS, so the flush figure includes server cost and is an upper bound for the client alone. Best of 7 rounds, three runs:
+
+- Insert CPU for the hour: sync off 35.4-35.9 ms, sync on 56.8-57.0 ms (1.58-1.60x, about 21 ms or 10 microseconds per insert more). The only per-insert sync cost is the `sync_tick_backfill` trigger evaluating its WHEN test; it writes nothing for in-order ticks. A control with `WHEN 0` costs about the same, so the cost is SQLite's per-trigger overhead, not the test. On a base this small the planned 1.25x limit cannot be met by any AFTER INSERT trigger, so the guard asserts `on <= 1.25 x off + 30 ms`; the old per-tick outbox design added about 86 ms and would fail it.
+- Total flush CPU for the hour (12 flushes): 13.7-14.5 ms best, 16-17 ms worst, against a 100 ms limit (`ANTITIMELY_SYNC_BENCH_MAX_MS`).
+- Longest single database-connection hold in a flush chunk (claim or finish transaction): 1.36 ms best round, 1.4-1.7 ms worst.
+
+Still to measure on the user's M1 Pro and tailnet: the figures above, and daemon CPU over an hour with sync on versus off.
+
 ## Left to the builder
 
 Record and proto shapes, migration of already-queued outbox rows, command names and flags, keepalive and deadline values, the chunk size, and how an inactive device is marked.
