@@ -343,7 +343,7 @@ curl -X POST https://<host>.<tailnet>.ts.net/antitimely.sync.v1.SyncService/Revo
   -d '{"deviceId": "<device id>"}'
 ```
 
-A revoked device no longer blocks invoice generation as stale; its hours already uploaded stay in the union and are listed as `(retired)`. There is no command to drop a retired device's hours; revoking the wrong device cannot be undone by deleting them from the union, so check the device id first.
+A revoked device no longer blocks invoice generation as stale; its hours already uploaded stay in the union and are listed as `(retired)`. There is no command to drop a retired device's hours, so check the device id before revoking.
 
 **To verify on a real tailnet** (not covered by automated tests):
 
