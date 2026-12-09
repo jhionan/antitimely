@@ -47,10 +47,12 @@ const (
 type Worker struct {
 	db     *sql.DB
 	client syncv1connect.SyncServiceClient
+	// stream has no total timeout; the command stream and the calls that wait
+	// for other devices use it and are bounded by their contexts instead.
+	stream syncv1connect.SyncServiceClient
 	token  string
 	device string
-	// flushEvery is the configured flush cadence; the scheduling loop that
-	// uses it replaces Run.
+	// flushEvery is the configured flush cadence.
 	flushEvery time.Duration
 	flushMu    sync.Mutex // serializes Flush callers
 	mu         sync.Mutex // guards status and resolver
@@ -147,7 +149,7 @@ func Configure(ctx context.Context, db *sql.DB, cfg Config, interval int) (*Work
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &Worker{db: db, client: NewClient(endpoint), token: cred.Token, device: cred.DeviceID, flushEvery: flushEvery, status: Status{Configured: true}}, nil
+	return &Worker{db: db, client: NewClient(endpoint), stream: NewStreamClient(endpoint), token: cred.Token, device: cred.DeviceID, flushEvery: flushEvery, status: Status{Configured: true}}, nil
 }
 
 func disable(ctx context.Context, db *sql.DB) error {
@@ -159,13 +161,25 @@ func disable(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
+// unaryTimeout is the total timeout of the regular client; tests shorten it.
+var unaryTimeout = 12 * time.Second
+
 func NewClient(endpoint string) syncv1connect.SyncServiceClient {
 	return syncv1connect.NewSyncServiceClient(HTTPClient(), endpoint, connect.WithReadMaxBytes(1024*1024))
 }
 
-func HTTPClient() *http.Client {
+// NewStreamClient returns a client without an overall HTTP timeout, for the
+// long-lived command stream and for calls that wait on other devices. Callers
+// bound each call with its context.
+func NewStreamClient(endpoint string) syncv1connect.SyncServiceClient {
+	return syncv1connect.NewSyncServiceClient(newHTTPClient(0), endpoint, connect.WithReadMaxBytes(1024*1024))
+}
+
+func HTTPClient() *http.Client { return newHTTPClient(unaryTimeout) }
+
+func newHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
-		Timeout:       12 * time.Second,
+		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
@@ -184,41 +198,72 @@ func (w *Worker) Status(ctx context.Context) (Status, error) {
 	return status, err
 }
 
+// Timing of the run loop; package variables so tests can shorten them.
+var (
+	firstFlushDelay   = 10 * time.Second // first flush after Run starts
+	errorBackoffStart = 15 * time.Second // first retry delay after a failed flush
+	finalFlushTimeout = 3 * time.Second  // deadline of the flush at shutdown
+)
+
+// Run keeps this device's activity on the server until ctx is cancelled: a
+// timer flushes every flushEvery (the first flush comes shortly after start,
+// retries back off with jitter), while a second goroutine holds the command
+// stream so other devices can ask for an immediate flush. When ctx ends Run
+// waits for that goroutine, then makes one last flush with a fresh deadline.
 func (w *Worker) Run(ctx context.Context) {
-	const idle = 10 * time.Second
-	backoff := idle
-	for ctx.Err() == nil {
-		sent, err := w.Flush(ctx)
+	var watching sync.WaitGroup
+	watching.Add(1)
+	go func() {
+		defer watching.Done()
+		w.watchCommands(ctx)
+	}()
+
+	delay, backoff := firstFlushDelay, errorBackoffStart
+	for wait(ctx, delay) {
+		_, err := w.flushAndRecord(ctx)
 		if ctx.Err() != nil {
-			return
+			break
 		}
-		delay := idle
-		w.mu.Lock()
-		switch {
-		case err != nil:
-			w.status.Error = err.Error()
-			delay = backoff + time.Duration(rand.Int64N(int64(backoff/5)+1))
-			backoff = min(2*backoff, 5*time.Minute)
-		case sent != 0:
-			w.status.LastSuccessUnix = time.Now().Unix()
-			w.status.Error = ""
-			delay = 0
-			backoff = idle
-		default:
-			w.status.Error = ""
-			backoff = idle
-		}
-		w.mu.Unlock()
 		if err != nil {
+			base := min(backoff, w.flushEvery)
+			delay = base + time.Duration(rand.Int64N(int64(base/5)+1))
+			backoff = min(2*backoff, w.flushEvery)
 			slog.Warn("sync batch retained", "rpc_code", connect.CodeOf(err), "retry_in", delay.Round(time.Second))
-		}
-		if delay == 0 {
 			continue
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(delay):
-		}
+		delay, backoff = w.flushEvery, errorBackoffStart
 	}
+	watching.Wait()
+	final, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalFlushTimeout)
+	defer cancel()
+	if _, err := w.flushAndRecord(final); err != nil {
+		slog.Warn("final sync flush failed", "rpc_code", connect.CodeOf(err))
+	}
+}
+
+// wait sleeps for d and reports whether ctx is still live.
+func wait(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// flushAndRecord is Flush plus the bookkeeping behind Status. A flush that
+// finds nothing to send is a success.
+func (w *Worker) flushAndRecord(ctx context.Context) (int, error) {
+	sent, err := w.Flush(ctx)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err != nil {
+		w.status.Error = err.Error()
+	} else {
+		w.status.Error = ""
+		w.status.LastSuccessUnix = time.Now().Unix()
+	}
+	return sent, err
 }
