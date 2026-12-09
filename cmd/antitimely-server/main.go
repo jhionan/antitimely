@@ -121,6 +121,7 @@ func serve(ctx context.Context, args []string) error {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	srv.RegisterOnShutdown(service.Close)
 	listener, err := net.Listen("tcp", *addr)
 	if err != nil {
 		return err

@@ -13,6 +13,18 @@ func TestIsDaemonStall(t *testing.T) {
 	if isDaemonStall(errors.New("company not found")) {
 		t.Error("should not classify a real error as a stall")
 	}
+	// A sync wait that ran out is not an Accessibility problem and retrying it
+	// only repeats a 30 s wait.
+	for _, msg := range []string{
+		"not billing: 1 device(s) did not sync in time: context deadline exceeded; pass --allow-stale-device",
+		"sync server unreachable (context deadline exceeded): other devices' hours cannot be included",
+		"Davi Mac did not sync; context deadline exceeded",
+		"context deadline exceeded; use --allow-stale-device",
+	} {
+		if isDaemonStall(errors.New(msg)) {
+			t.Errorf("%q classified as a daemon stall", msg)
+		}
+	}
 	if isDaemonStall(nil) {
 		t.Error("nil is not a stall")
 	}

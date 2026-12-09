@@ -122,6 +122,26 @@ type InvoiceGenerateArgs struct {
 	Currency       string
 	FxRate         string
 	AmountDueCents int64
+	// AllowStaleDevice bills even when another device could not be brought up
+	// to date (or the sync server was unreachable); that device's recent
+	// hours may then be missing.
+	AllowStaleDevice bool
+}
+
+// DeviceHours reports one other device's contribution to an invoice window.
+type DeviceHours struct {
+	Name string
+	// Seconds is the device's own time inside [from, to), not what it added
+	// to the union.
+	Seconds         int64
+	UntaggedSeconds int64 // time that never received a company, so was never uploaded
+	// LateSeconds is synced time dated before the window start that changed
+	// after the previous invoice was created and so is not on any invoice.
+	LateSeconds int64
+	Stale       bool // did not acknowledge the sync request
+	// Retired marks a revoked device: its already-uploaded hours stay in the
+	// union and it is never stale.
+	Retired bool
 }
 
 type InvoiceGenerateReply struct {
@@ -150,6 +170,46 @@ type InvoiceGenerateReply struct {
 	// BaseCreditRemainingCents is advance credit in BaseCurrency that a
 	// converted invoice left untouched (credit is kept per currency).
 	BaseCreditRemainingCents int64
+	Devices                  []DeviceHours // other devices that fed the union; empty without sync
+	StaleOverridden          bool          // billed although a device was stale or the sync server unreachable
+	// StaleNotes says what is missing when StaleOverridden is set (a stale
+	// device, an unreachable server); the CLI prints each as a WARNING.
+	StaleNotes []string
+	// SyncNotes are complete "WARNING: ..." / "NOTE: ..." lines about the other
+	// devices' data (a company name that does not exist here, untagged time).
+	SyncNotes []string
+}
+
+// LocalDeviceKey is the DayHours.ByDevice key for the machine that served the
+// request; the other devices are keyed by their own names.
+const LocalDeviceKey = "this machine"
+
+// CompanyHoursArgs asks for a company's tracked hours in [FromUnix, ToUnix),
+// merged across devices exactly as an invoice would bill them. Read-only.
+type CompanyHoursArgs struct {
+	Company          string
+	FromUnix, ToUnix int64 // both required
+	AllowStaleDevice bool
+}
+
+// DayHours is one calendar day in the billing zone.
+type DayHours struct {
+	Date    string // 2006-01-02
+	Seconds int64  // union of every device: what an invoice would bill
+	// ByDevice holds each source's own seconds that day, keyed by device name
+	// (LocalDeviceKey for this machine). Overlap makes them sum to more than
+	// Seconds.
+	ByDevice map[string]int64
+}
+
+type CompanyHoursReply struct {
+	TotalSeconds    int64 // union; the Days sum to it
+	LocalSeconds    int64 // this machine's own time in the window
+	Days            []DayHours
+	Devices         []DeviceHours
+	StaleOverridden bool
+	StaleNotes      []string // see InvoiceGenerateReply.StaleNotes
+	SyncNotes       []string // see InvoiceGenerateReply.SyncNotes
 }
 
 type InvoiceAdvanceArgs struct {

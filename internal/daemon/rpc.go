@@ -2,11 +2,14 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/rian/antitimely/internal/domain"
@@ -19,10 +22,17 @@ import (
 
 // AntitimelyService exposes all daemon operations over net/rpc.
 type AntitimelyService struct {
-	Tasks               *tasktimer.Store
-	ClickUp             *tasktimer.Remote
-	SyncWorker          *syncclient.Worker
-	SyncError           error
+	Tasks      *tasktimer.Store
+	ClickUp    *tasktimer.Remote
+	SyncWorker *syncclient.Worker
+	// Peer answers invoice-time questions about the other devices. nil means
+	// sync is off; assign it only from a non-nil worker (a nil *Worker in the
+	// interface would not compare equal to nil).
+	Peer      syncclient.Peer
+	SyncError error
+
+	inputRulesMu        sync.Mutex
+	inputRulesSum       [32]byte // fingerprint of what maps inputs to companies at the last reload
 	DB                  *sql.DB
 	Q                   *store.Queries
 	Cache               *Cache
@@ -33,13 +43,27 @@ type AntitimelyService struct {
 	TranscriptRoots     []string
 	TranscriptGraceSec  int
 	CodexRoot           string
+	// BillingLoc is the zone that groups invoice days and defines the
+	// overnight window. nil falls back to time.Local.
+	BillingLoc *time.Location
+}
+
+// billingLoc returns the configured billing zone, or the machine's own when
+// none is set.
+func (s *AntitimelyService) billingLoc() *time.Location {
+	if s.BillingLoc != nil {
+		return s.BillingLoc
+	}
+	return time.Local
 }
 
 // rpcHandlerDeadline bounds any single RPC handler. SQLite on a slow filesystem
 // or under contention can stall arbitrary queries; without a per-handler cap
 // a hung query would pin the connection (which is also the only DB connection
 // — see SetMaxOpenConns(1) in openDB).
-const rpcHandlerDeadline = 10 * time.Second
+//
+// A variable only so tests can shorten it.
+var rpcHandlerDeadline = 10 * time.Second
 
 // handlerCtx returns a context bounded by rpcHandlerDeadline. Callers must
 // defer the returned cancel.
@@ -423,7 +447,47 @@ func (s *AntitimelyService) ReloadCache() error {
 		snap.BoundSpaceIDs[*r.MatchSpaceID] = true
 	}
 	s.Cache.StorePreservingRuntime(snap)
+	s.noteInputRulesChange(ctx, snap.Rules)
 	return nil
+}
+
+// noteInputRulesChange makes the sync worker re-evaluate every human input
+// when the rules or the project-to-company mapping that attribute inputs to
+// companies changed since the last reload. An input that resolved to no
+// company earlier (sync enabled before the rules existed) would otherwise
+// never be uploaded. The first reload only records a baseline.
+func (s *AntitimelyService) noteInputRulesChange(ctx context.Context, rules []domain.RuleSpec) {
+	if s.SyncWorker == nil {
+		return
+	}
+	projects, err := s.Q.ListProjectsWithCompany(ctx)
+	if err != nil {
+		return
+	}
+	body, err := json.Marshal(struct {
+		Rules    []domain.RuleSpec
+		Projects any
+	}{rules, projects})
+	if err != nil {
+		return
+	}
+	sum := sha256.Sum256(body)
+	s.inputRulesMu.Lock()
+	changed := s.inputRulesSum != ([32]byte{}) && s.inputRulesSum != sum
+	s.inputRulesSum = sum
+	s.inputRulesMu.Unlock()
+	if !changed {
+		return
+	}
+	// ResetInputs waits for a flush in progress, which can take a while on a
+	// bad network; the RPC handler that changed the rules must not.
+	go func() {
+		rctx, rcancel := context.WithTimeout(context.Background(), time.Minute)
+		defer rcancel()
+		if err := s.SyncWorker.ResetInputs(rctx); err != nil {
+			log.Printf("sync: could not re-evaluate human inputs after a rules change: %v", err)
+		}
+	}()
 }
 
 var errBadKind = errors.New("kind must be 'bundle' or 'binary'")
