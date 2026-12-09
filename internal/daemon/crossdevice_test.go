@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,8 @@ type fakePeer struct {
 	gotLate      syncclient.LateQuery
 	actCalls     int
 	syncDeadline time.Time
+	// onSync runs inside RequestSync, to change the world while the daemon waits.
+	onSync func()
 }
 
 func (f *fakePeer) Status(context.Context) (syncclient.Status, error) {
@@ -46,6 +49,9 @@ func (f *fakePeer) RequestSync(ctx context.Context, wait time.Duration) ([]syncc
 	f.gotWait = wait
 	f.syncDeadline, _ = ctx.Deadline()
 	f.mu.Unlock()
+	if f.onSync != nil {
+		f.onSync()
+	}
 	if f.syncDelay > 0 {
 		select {
 		case <-time.After(f.syncDelay):
@@ -546,5 +552,135 @@ func TestCompanyForInput(t *testing.T) {
 		if got := f.svc.companyForInput(c.cwd, "s"); got != c.want {
 			t.Errorf("companyForInput(%q) = %q, want %q", c.cwd, got, c.want)
 		}
+	}
+}
+
+// Ticks at or past the window end belong to the next invoice. Local ticks at
+// 985 and 990 with a window ending at 992, and a remote span [982,1010)
+// clipped to [982,992): the union [982,995) rounds to 3 grid ticks (982, 987,
+// 992), and the one at 992 must not be billed here. Correct count: 2.
+func TestInvoiceDropsGridTicksPastTheWindowEnd(t *testing.T) {
+	peer := &fakePeer{
+		statuses: []syncclient.DeviceStatus{{DeviceID: "d1", Name: "Davi Mac", Connected: true, Acked: true}},
+		acts:     []syncclient.DeviceActivity{{DeviceID: "d1", Name: "Davi Mac", Spans: []activity.Span{{Start: t0 + 982, End: t0 + 1010}}}},
+	}
+	f := newCrossFixture(t, peer)
+	f.run(t, "P1", t0+985, 2)
+	reply, err := f.generate(t, rpcapi.InvoiceGenerateArgs{FromUnix: t0, ToUnix: t0 + 992})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.Ticks != 2 {
+		t.Errorf("Ticks = %d, want 2 (the grid tick at 992 is outside [from, to))", reply.Ticks)
+	}
+}
+
+// A device that is connected but did not acknowledge in time is stale:
+// Connected says nothing about whether its latest hours arrived.
+func TestInvoiceRefusesConnectedDeviceThatDidNotAck(t *testing.T) {
+	peer := &fakePeer{statuses: []syncclient.DeviceStatus{
+		{DeviceID: "d1", Name: "Slow Mac", Connected: true, Acked: false, LastPushUnix: t0},
+	}}
+	f := staleFixture(t, peer)
+	_, err := f.generate(t, rpcapi.InvoiceGenerateArgs{FromUnix: t0, ToUnix: t0 + 100})
+	if err == nil || !strings.Contains(err.Error(), "Slow Mac") || !strings.Contains(err.Error(), "--allow-stale-device") {
+		t.Fatalf("error = %v, want a refusal naming Slow Mac", err)
+	}
+	if f.count(t, `SELECT COUNT(*) FROM invoices`) != 0 {
+		t.Error("refusal wrote an invoice")
+	}
+	reply, err := f.generate(t, rpcapi.InvoiceGenerateArgs{FromUnix: t0, ToUnix: t0 + 100, AllowStaleDevice: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reply.StaleOverridden || len(reply.Devices) != 1 || !reply.Devices[0].Stale || reply.Devices[0].Name != "Slow Mac" {
+		t.Errorf("override: StaleOverridden=%v devices=%+v, want Slow Mac flagged stale", reply.StaleOverridden, reply.Devices)
+	}
+}
+
+// RequestSync succeeded but the activity query failed: the other devices'
+// hours are unknown, so this is refused too, and the override keeps the
+// devices RequestSync reported, all stale.
+func TestInvoiceRefusesWhenActivityQueryFails(t *testing.T) {
+	peer := &fakePeer{
+		statuses: []syncclient.DeviceStatus{{DeviceID: "d1", Name: "Davi Mac", Connected: true, Acked: true}},
+		actErr:   context.DeadlineExceeded,
+	}
+	f := staleFixture(t, peer)
+	_, err := f.generate(t, rpcapi.InvoiceGenerateArgs{FromUnix: t0, ToUnix: t0 + 100})
+	if err == nil {
+		t.Fatal("expected a refusal")
+	}
+	for _, want := range []string{"unreachable", "context deadline exceeded", "Davi Mac", "--allow-stale-device"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+	if f.count(t, `SELECT COUNT(*) FROM invoices`) != 0 || f.count(t, `SELECT COUNT(*) FROM sender_state`) != 0 {
+		t.Error("refusal left an invoice row or consumed a number")
+	}
+	reply, err := f.generate(t, rpcapi.InvoiceGenerateArgs{FromUnix: t0, ToUnix: t0 + 100, AllowStaleDevice: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reply.StaleOverridden || reply.Ticks != 10 {
+		t.Errorf("override: StaleOverridden=%v Ticks=%d, want true/10 (local ticks only)", reply.StaleOverridden, reply.Ticks)
+	}
+	if want := []rpcapi.DeviceHours{{Name: "Davi Mac", Stale: true}}; !slices.Equal(reply.Devices, want) {
+		t.Errorf("devices = %+v, want %+v", reply.Devices, want)
+	}
+}
+
+// insertNewerInvoice simulates another generate finishing while this one waits.
+func insertNewerInvoice(t *testing.T, f *crossFixture) func() {
+	return func() {
+		if _, err := f.db.Exec(`INSERT INTO invoices (company_id, sent_at, created_at, kind, total_cents, currency) VALUES (1, ?, ?, 'hourly', 100, 'CAD')`, t0+5000, t0+5000); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestInvoiceAbortsWhenAnchorMovedDuringSync(t *testing.T) {
+	peer := &fakePeer{}
+	f := staleFixture(t, peer)
+	peer.onSync = insertNewerInvoice(t, f)
+
+	// Default period: derived from the anchor read before the wait.
+	_, err := f.generate(t, rpcapi.InvoiceGenerateArgs{})
+	if err == nil || !strings.Contains(err.Error(), "billing anchor moved") {
+		t.Fatalf("error = %v, want the anchor-moved abort", err)
+	}
+	if n := f.count(t, `SELECT COUNT(*) FROM invoices`); n != 1 {
+		t.Errorf("%d invoice rows, want only the one inserted during the wait", n)
+	}
+	if n := f.count(t, `SELECT COALESCE(MAX(next_invoice_number), 8) FROM sender_state`); n != 8 {
+		t.Errorf("next invoice number = %d, want 8 (none consumed)", n)
+	}
+	if entries, _ := os.ReadDir(f.outDir); len(entries) != 0 {
+		t.Errorf("output dir not empty after the abort: %v", entries)
+	}
+}
+
+func TestInvoiceExplicitPeriodIgnoresAnchorMove(t *testing.T) {
+	peer := &fakePeer{}
+	f := staleFixture(t, peer)
+	peer.onSync = insertNewerInvoice(t, f)
+	reply, err := f.generate(t, rpcapi.InvoiceGenerateArgs{FromUnix: t0, ToUnix: t0 + 100})
+	if err != nil {
+		t.Fatalf("explicit --from/--to must not depend on the anchor: %v", err)
+	}
+	if reply.Ticks != 10 || f.count(t, `SELECT COUNT(*) FROM invoices`) != 2 {
+		t.Errorf("Ticks=%d invoices=%d, want 10 and 2", reply.Ticks, f.count(t, `SELECT COUNT(*) FROM invoices`))
+	}
+}
+
+func TestInvoiceDefaultPeriodUnaffectedWhenAnchorStable(t *testing.T) {
+	f := staleFixture(t, &fakePeer{})
+	reply, err := f.generate(t, rpcapi.InvoiceGenerateArgs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.Ticks != 10 || reply.InvoiceID == 0 {
+		t.Errorf("Ticks=%d InvoiceID=%d, want 10 and a stored invoice", reply.Ticks, reply.InvoiceID)
 	}
 }

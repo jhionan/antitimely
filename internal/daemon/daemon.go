@@ -107,9 +107,11 @@ func DefaultConfig() (Config, error) {
 // second, except invoice generation with a sync wait; the goal is to make sure a stuck or
 // abandoned client cannot pin a goroutine + DB connection forever.
 //
-// It must outlast the longest handler: InvoiceGenerate can wait 30 s for the
-// other devices to sync plus its 60 s gather budget, and the reply is written
-// on this same connection.
+// It must outlast the longest handler: InvoiceGenerate runs a 10 s handler
+// context for the reads, then the gather (budget 60 s, which already contains
+// the up to 30 s wait for the other devices to sync), then another 10 s
+// handler context for the writes. Worst case is about 10 + 60 + 10 s plus PDF
+// rendering, still under 2 min, and the reply is written on this connection.
 const rpcConnDeadline = 2 * time.Minute
 
 // invoiceCreditMigrations adds the advance-credit columns. The CHECK must ship

@@ -72,12 +72,23 @@ func (s *AntitimelyService) gatherCompanyTime(ctx context.Context, companyID int
 		acts, syncErr = s.Peer.Activity(ctx, companyName, from-overnightInputLookbackSec, to, late)
 	}
 	if syncErr != nil {
-		// Without the server there is nothing to say about the other devices.
-		if !allowStale {
-			return companyTime{}, fmt.Errorf("%s (%v): other devices' hours cannot be included; "+
-				"pass --allow-stale-device to bill this machine's time only", unreachableLabel, syncErr)
+		// Without the server's answer nothing is known about the other
+		// devices' hours. Devices already known from RequestSync stay listed,
+		// all stale, so the caller still sees whose hours may be missing.
+		var known []string
+		stale := []string{unreachableLabel}
+		for _, d := range statuses {
+			known = append(known, s.describeStale(d))
+			out.Devices = append(out.Devices, rpcapi.DeviceHours{Name: deviceName(d), Stale: true})
 		}
-		return companyTime{Ticks: local, StaleNames: []string{unreachableLabel}}, nil
+		if !allowStale {
+			msg := fmt.Sprintf("%s (%v): other devices' hours cannot be included", unreachableLabel, syncErr)
+			if len(known) > 0 {
+				msg += " (devices: " + strings.Join(known, ", ") + ")"
+			}
+			return companyTime{}, errors.New(msg + "; pass --allow-stale-device to bill this machine's time only")
+		}
+		return companyTime{Ticks: local, Devices: out.Devices, StaleNames: append(known, stale...)}, nil
 	}
 
 	tickSec := s.TickIntervalSeconds
@@ -147,11 +158,14 @@ func (s *AntitimelyService) describeStale(d syncclient.DeviceStatus) string {
 	if d.LastPushUnix > 0 {
 		last = time.Unix(d.LastPushUnix, 0).In(s.billingLoc()).Format(time.RFC3339)
 	}
-	name := d.Name
-	if name == "" {
-		name = d.DeviceID
+	return fmt.Sprintf("%s (last sync %s)", deviceName(d), last)
+}
+
+func deviceName(d syncclient.DeviceStatus) string {
+	if d.Name == "" {
+		return d.DeviceID
 	}
-	return fmt.Sprintf("%s (last sync %s)", name, last)
+	return d.Name
 }
 
 func staleError(stale []string) error {

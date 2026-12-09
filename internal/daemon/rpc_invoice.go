@@ -303,6 +303,25 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	}()
 	qtx := s.Q.WithTx(tx)
 
+	// The period was resolved from lastSent before the gather, which can wait
+	// a minute for other devices, and net/rpc keeps running a handler after
+	// its client disconnects. A re-run in that window would read the same
+	// anchor and invoice the same period twice, so check it again on the
+	// transaction's own connection. An explicit --from and --to do not use
+	// the anchor.
+	if co.BillingMode == "hourly" && !(args.FromUnix > 0 && args.ToUnix > 0) {
+		cur, err := qtx.LastInvoiceSentForCompany(ctx, co.ID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			cur = 0
+		case err != nil:
+			return err
+		}
+		if cur != lastSent {
+			return fmt.Errorf("billing anchor moved while syncing (another invoice was issued for %q); run generate again", co.Name)
+		}
+	}
+
 	// Read the credit balance and ledger INSIDE the transaction, on qtx.
 	//
 	// It must not be read before BeginTx: the drawdown is a
