@@ -185,8 +185,8 @@ func invoiceDelete(args []string) int {
 
 func invoiceGenerate(args []string) int {
 	fs := flag.NewFlagSet("invoice generate", flag.ExitOnError)
-	from := fs.String("from", "", "Period start: YYYY-MM-DD or local YYYY-MM-DDTHH:MM:SS (defaults per billing mode)")
-	to := fs.String("to", "", "Period end (exclusive): YYYY-MM-DD or local YYYY-MM-DDTHH:MM:SS; for hourly billing it also becomes the next period's start (defaults per billing mode)")
+	from := fs.String("from", "", "Period start: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS in the billing zone (defaults per billing mode)")
+	to := fs.String("to", "", "Period end (exclusive): YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS in the billing zone; for hourly billing it also becomes the next period's start (defaults per billing mode)")
 	issueDate := fs.String("issue-date", "", "Date on the invoice: YYYY-MM-DD (default: today)")
 	note := fs.String("note", "", "Stored in invoices.note (not printed on PDF)")
 	dryRun := fs.Bool("dry-run", false, "Render PDF to a temp file without DB writes")
@@ -270,19 +270,38 @@ func formatGenerateOutput(reply rpcapi.InvoiceGenerateReply, dryRun bool) string
 			invoice.FormatMoney(reply.CreditRemainingCents, reply.Currency))
 	}
 	b.WriteString(formatDeviceLines(reply.Devices))
+	b.WriteString(formatSyncNotes(reply.StaleOverridden, reply.StaleNotes, reply.SyncNotes))
 	return b.String()
 }
 
-// formatDeviceLines is one summary line per device, each stale one followed by
-// a warning that its latest hours may be missing.
+// formatDeviceLines is one summary line per device. A device taken back
+// (revoked) is marked retired: its already-uploaded hours still count.
 func formatDeviceLines(devices []rpcapi.DeviceHours) string {
 	var b strings.Builder
 	for _, d := range devices {
-		fmt.Fprintf(&b, "  %s: %s h (untagged %s h, late %s h)\n",
-			d.Name, hoursText(d.Seconds), hoursText(d.UntaggedSeconds), hoursText(d.LateSeconds))
-		if d.Stale {
-			fmt.Fprintf(&b, "WARNING: %s did not sync; its latest hours may be missing\n", d.Name)
+		name := d.Name
+		if d.Retired {
+			name += " (retired)"
 		}
+		fmt.Fprintf(&b, "  %s: %s h (untagged %s h, late %s h)\n",
+			name, hoursText(d.Seconds), hoursText(d.UntaggedSeconds), hoursText(d.LateSeconds))
+	}
+	return b.String()
+}
+
+// formatSyncNotes prints what the result is missing or what looks wrong about
+// the other devices' data. The stale notes appear only when the override was
+// used (otherwise the daemon refused and nothing is printed); the sync notes
+// are complete WARNING/NOTE lines and always appear.
+func formatSyncNotes(staleOverridden bool, staleNotes, syncNotes []string) string {
+	var b strings.Builder
+	if staleOverridden {
+		for _, n := range staleNotes {
+			fmt.Fprintf(&b, "WARNING: %s\n", n)
+		}
+	}
+	for _, n := range syncNotes {
+		b.WriteString(n + "\n")
 	}
 	return b.String()
 }
@@ -377,6 +396,7 @@ func formatHoursTable(reply rpcapi.CompanyHoursReply) string {
 	}
 	row("TOTAL", cells)
 	b.WriteString(formatDeviceLines(reply.Devices))
+	b.WriteString(formatSyncNotes(reply.StaleOverridden, reply.StaleNotes, reply.SyncNotes))
 	return b.String()
 }
 

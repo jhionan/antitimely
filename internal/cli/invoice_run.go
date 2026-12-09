@@ -13,8 +13,20 @@ import (
 // isDaemonStall reports whether err is the transient "context deadline
 // exceeded" the daemon returns when momentarily blocked (e.g. hung osascript
 // under accessibility_denied). These are worth retrying; real errors are not.
+//
+// A refusal about the sync (a device that did not sync, an unreachable server)
+// can mention the same deadline but is not a stall: retrying only repeats the
+// wait and "check Accessibility" would send the user the wrong way.
 func isDaemonStall(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "context deadline exceeded")
+	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
+		return false
+	}
+	for _, syncRefusal := range []string{"--allow-stale-device", "did not sync", "sync server unreachable"} {
+		if strings.Contains(err.Error(), syncRefusal) {
+			return false
+		}
+	}
+	return true
 }
 
 // invoiceGenerateRPC calls InvoiceGenerate, retrying up to 3 times on a
