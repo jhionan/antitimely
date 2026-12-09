@@ -274,6 +274,13 @@ SELECT sent_at FROM invoices
 WHERE company_id = ? AND kind <> 'advance'
 ORDER BY sent_at DESC, id DESC LIMIT 1;
 
+-- name: LastInvoiceForCompany :one
+-- The latest non-advance invoice with both its anchor and the moment it was
+-- created; generate uses created_at to find hours synced after that invoice.
+SELECT sent_at, created_at FROM invoices
+WHERE company_id = ? AND kind <> 'advance'
+ORDER BY sent_at DESC, id DESC LIMIT 1;
+
 -- name: CompanyCreditBalance :one
 -- Remaining prepaid credit for a company in one currency: total advanced
 -- minus total drawn down. discount_cents (goodwill) never enters this sum.

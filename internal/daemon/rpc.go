@@ -19,9 +19,13 @@ import (
 
 // AntitimelyService exposes all daemon operations over net/rpc.
 type AntitimelyService struct {
-	Tasks               *tasktimer.Store
-	ClickUp             *tasktimer.Remote
-	SyncWorker          *syncclient.Worker
+	Tasks      *tasktimer.Store
+	ClickUp    *tasktimer.Remote
+	SyncWorker *syncclient.Worker
+	// Peer answers invoice-time questions about the other devices. nil means
+	// sync is off; assign it only from a non-nil worker (a nil *Worker in the
+	// interface would not compare equal to nil).
+	Peer                syncclient.Peer
 	SyncError           error
 	DB                  *sql.DB
 	Q                   *store.Queries
@@ -33,13 +37,27 @@ type AntitimelyService struct {
 	TranscriptRoots     []string
 	TranscriptGraceSec  int
 	CodexRoot           string
+	// BillingLoc is the zone that groups invoice days and defines the
+	// overnight window. nil falls back to time.Local.
+	BillingLoc *time.Location
+}
+
+// billingLoc returns the configured billing zone, or the machine's own when
+// none is set.
+func (s *AntitimelyService) billingLoc() *time.Location {
+	if s.BillingLoc != nil {
+		return s.BillingLoc
+	}
+	return time.Local
 }
 
 // rpcHandlerDeadline bounds any single RPC handler. SQLite on a slow filesystem
 // or under contention can stall arbitrary queries; without a per-handler cap
 // a hung query would pin the connection (which is also the only DB connection
 // — see SetMaxOpenConns(1) in openDB).
-const rpcHandlerDeadline = 10 * time.Second
+//
+// A variable only so tests can shorten it.
+var rpcHandlerDeadline = 10 * time.Second
 
 // handlerCtx returns a context bounded by rpcHandlerDeadline. Callers must
 // defer the returned cancel.

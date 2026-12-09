@@ -17,6 +17,9 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+	// Embed the zone database so billing_zone resolves on machines without
+	// system tzdata (Windows).
+	_ "time/tzdata"
 
 	"github.com/rian/antitimely/internal/herdr"
 	"github.com/rian/antitimely/internal/localrpc"
@@ -49,6 +52,25 @@ type Config struct {
 	// CodexRoot is Codex's rollout directory, read as a transcript source.
 	// Empty disables it.
 	CodexRoot string
+	// BillingZone is the IANA zone that groups invoice days and defines the
+	// overnight window. A machine's own zone is for display only.
+	BillingZone string
+}
+
+// defaultBillingZone is where the invoices are issued.
+const defaultBillingZone = "Europe/Madrid"
+
+// Location resolves BillingZone; an empty zone means the default.
+func (c Config) Location() (*time.Location, error) {
+	name := c.BillingZone
+	if name == "" {
+		name = defaultBillingZone
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("billing_zone: %w", err)
+	}
+	return loc, nil
 }
 
 func DefaultConfig() (Config, error) {
@@ -76,14 +98,19 @@ func DefaultConfig() (Config, error) {
 		TranscriptRoots:    defaultTranscriptRoots(),
 		OpencodeDB:         defaultOpencodeDB(),
 		CodexRoot:          defaultCodexRoot(),
+		BillingZone:        defaultBillingZone,
 	}, nil
 }
 
 // rpcConnDeadline bounds total time spent on a single accepted RPC connection.
 // CLI commands are one-shot (open → call → close) and finish in well under a
-// second, so a 30-second cap is generous; the goal is to make sure a stuck or
+// second, except invoice generation with a sync wait; the goal is to make sure a stuck or
 // abandoned client cannot pin a goroutine + DB connection forever.
-const rpcConnDeadline = 30 * time.Second
+//
+// It must outlast the longest handler: InvoiceGenerate can wait 30 s for the
+// other devices to sync plus its 60 s gather budget, and the reply is written
+// on this same connection.
+const rpcConnDeadline = 2 * time.Minute
 
 // invoiceCreditMigrations adds the advance-credit columns. The CHECK must ship
 // in the same statement as the column: the loop below tolerates "duplicate
@@ -237,6 +264,10 @@ func Run(cfg Config, schemaSQL string) error {
 			fmt.Fprintln(os.Stderr, "ClickUp unavailable:", taskErr)
 		}
 	}
+	billingLoc, err := cfg.Location()
+	if err != nil {
+		return err
+	}
 	bridge := &osbridge.RealBridge{}
 	cache := NewCache()
 	pt := NewPermissionTracker()
@@ -255,6 +286,13 @@ func Run(cfg Config, schemaSQL string) error {
 		TranscriptRoots:     cfg.TranscriptRoots,
 		TranscriptGraceSec:  cfg.TranscriptGraceSec,
 		CodexRoot:           cfg.CodexRoot,
+		BillingLoc:          billingLoc,
+	}
+	// Assign the interface only for a real worker: a nil *Worker inside a
+	// non-nil interface would pass the Peer == nil check and then panic.
+	if syncWorker != nil {
+		svc.Peer = syncWorker
+		syncWorker.SetInputCompany(svc.companyForInput)
 	}
 	if err := svc.ReloadCache(); err != nil {
 		return fmt.Errorf("initial cache load: %w", err)

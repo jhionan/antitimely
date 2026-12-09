@@ -708,6 +708,26 @@ func (q *Queries) IsObservationIgnored(ctx context.Context, observationID int64)
 	return ignored, err
 }
 
+const lastInvoiceForCompany = `-- name: LastInvoiceForCompany :one
+SELECT sent_at, created_at FROM invoices
+WHERE company_id = ? AND kind <> 'advance'
+ORDER BY sent_at DESC, id DESC LIMIT 1
+`
+
+type LastInvoiceForCompanyRow struct {
+	SentAt    int64
+	CreatedAt int64
+}
+
+// The latest non-advance invoice with both its anchor and the moment it was
+// created; generate uses created_at to find hours synced after that invoice.
+func (q *Queries) LastInvoiceForCompany(ctx context.Context, companyID int64) (LastInvoiceForCompanyRow, error) {
+	row := q.db.QueryRowContext(ctx, lastInvoiceForCompany, companyID)
+	var i LastInvoiceForCompanyRow
+	err := row.Scan(&i.SentAt, &i.CreatedAt)
+	return i, err
+}
+
 const lastInvoicePerCompany = `-- name: LastInvoicePerCompany :many
 SELECT company_id, MAX(sent_at) AS last_sent
 FROM invoices WHERE kind <> 'advance' GROUP BY company_id

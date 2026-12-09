@@ -17,6 +17,8 @@ import (
 type FileConfig struct {
 	SyncEndpoint          string   `yaml:"sync_endpoint,omitempty"`
 	SyncTokenFile         string   `yaml:"sync_token_file,omitempty"`
+	SyncInterval          string   `yaml:"sync_interval,omitempty"`
+	BillingZone           string   `yaml:"billing_zone,omitempty"`
 	Interval              string   `yaml:"interval,omitempty"`
 	IdleThreshold         string   `yaml:"idle_threshold,omitempty"`
 	AgentCPUThreshold     uint64   `yaml:"agent_cpu_threshold,omitempty"`
@@ -74,6 +76,25 @@ func (fc FileConfig) ApplyTo(cfg *Config) error {
 			return fmt.Errorf("sync_token_file: %w", err)
 		}
 		cfg.Sync.Endpoint, cfg.Sync.TokenFile = fc.SyncEndpoint, filename
+	}
+
+	if fc.SyncInterval != "" {
+		d, err := time.ParseDuration(fc.SyncInterval)
+		if err != nil {
+			return fmt.Errorf("sync_interval: %w", err)
+		}
+		if d <= 0 {
+			return fmt.Errorf("sync_interval: must be positive, got %q", fc.SyncInterval)
+		}
+		// The 15s..1h range is enforced where the worker is configured.
+		cfg.Sync.Interval = d
+	}
+	if fc.BillingZone != "" {
+		probe := Config{BillingZone: fc.BillingZone}
+		if _, err := probe.Location(); err != nil {
+			return err
+		}
+		cfg.BillingZone = fc.BillingZone
 	}
 
 	if fc.Interval != "" {
@@ -282,6 +303,14 @@ agent_busy_fall_ticks: 3
 # Opt in to remote project and time sync by setting both fields.
 # sync_endpoint: https://sync.example.com
 # sync_token_file: ~/.antitimely/device.json
+# How often this device uploads its company time (15s to 1h). The server can
+# also ask for an immediate flush when an invoice is generated.
+# sync_interval: 5m
+
+# Time zone that groups invoice days and defines the overnight window
+# (21:00-07:00). Every timestamp is stored as UTC, so the two machines may sit
+# in different zones. Any IANA name, e.g. Europe/Madrid or America/Toronto.
+# billing_zone: Europe/Madrid
 
 # Count Claude Code work (incl. remote-driven and planning sessions) by watching
 # session transcripts. Captures work that produces no local CPU/focus. Transcript

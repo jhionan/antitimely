@@ -114,6 +114,23 @@ type InvoiceGenerateArgs struct {
 	// hourly invoice does not charge ticks after each night's last human
 	// input (invoice.UnattendedOvernight); they are added to the discount.
 	NoAutoDiscount bool
+	// AllowStaleDevice bills even when another device could not be brought up
+	// to date (or the sync server was unreachable); that device's recent
+	// hours may then be missing.
+	AllowStaleDevice bool
+}
+
+// DeviceHours reports one other device's contribution to an invoice window.
+type DeviceHours struct {
+	Name string
+	// Seconds is the device's own time inside [from, to), not what it added
+	// to the union.
+	Seconds         int64
+	UntaggedSeconds int64 // time that never received a company, so was never uploaded
+	// LateSeconds is synced time dated before the window start that changed
+	// after the previous invoice was created and so is not on any invoice.
+	LateSeconds int64
+	Stale       bool // did not acknowledge the sync request
 }
 
 type InvoiceGenerateReply struct {
@@ -135,6 +152,9 @@ type InvoiceGenerateReply struct {
 
 	AutoDiscountCents   int64 // overnight not-charged amount included in the discount
 	AutoDiscountSeconds int64 // tracked seconds that amount covers
+
+	Devices         []DeviceHours // other devices that fed the union; empty without sync
+	StaleOverridden bool          // billed although a device was stale or the sync server unreachable
 }
 
 type InvoiceAdvanceArgs struct {
