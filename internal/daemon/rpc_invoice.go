@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -192,7 +193,9 @@ func oldestUnexhaustedAdvance(rows []store.CompanyCreditRowsRow) string {
 // InvoiceGenerate implements the full generation flow per the design spec.
 func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, reply *rpcapi.InvoiceGenerateReply) error {
 	ctx, cancel := handlerCtx()
-	defer cancel()
+	// A closure: ctx and cancel are replaced below, and the final context's
+	// cancel is the one that must run.
+	defer func() { cancel() }()
 
 	co, err := s.Q.GetCompanyForInvoice(ctx, args.CompanyName)
 	if err != nil {
@@ -211,11 +214,12 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 		return err
 	}
 
+	loc := s.billingLoc()
 	var now time.Time
 	if args.IssueDateUnix > 0 {
-		now = time.Unix(args.IssueDateUnix, 0).Local()
+		now = time.Unix(args.IssueDateUnix, 0).In(loc)
 	} else {
-		now = time.Now()
+		now = time.Now().In(loc)
 	}
 	lastSent, err := s.Q.LastInvoiceSentForCompany(ctx, co.ID)
 	switch {
@@ -226,13 +230,13 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	}
 	from, to := invoice.DefaultPeriod(co.BillingMode, now, lastSent)
 	if args.FromUnix > 0 {
-		from = time.Unix(args.FromUnix, 0).Local()
+		from = time.Unix(args.FromUnix, 0).In(loc)
 	}
 	if args.ToUnix > 0 {
-		to = time.Unix(args.ToUnix, 0).Local()
+		to = time.Unix(args.ToUnix, 0).In(loc)
 	}
 	if from.IsZero() && co.BillingMode == "hourly" {
-		from = time.Unix(co.CreatedAt, 0).Local()
+		from = time.Unix(co.CreatedAt, 0).In(loc)
 	}
 	// The anchor (sent_at) is where the next hourly period starts. With an
 	// explicit --to it must be that cutoff: anchoring at the generation
@@ -243,16 +247,23 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	}
 
 	var ticks int64
+	var billed companyTime
 	if co.BillingMode == "hourly" {
-		t, err := s.Q.CountTicksForCompanyInRange(ctx, store.CountTicksForCompanyInRangeParams{
-			CompanyID: sql.NullInt64{Int64: co.ID, Valid: true},
-			Ts:        from.Unix(),
-			Ts_2:      to.Unix(),
-		})
+		// Everything that can wait on the network happens before any invoice
+		// state is touched, so a refusal leaves no row, no PDF and no consumed
+		// number. The wait for the other devices can outlast the handler
+		// deadline: it gets its own budget, and the handler context is
+		// re-created afterwards for the writes.
+		cancel()
+		gctx, gcancel := context.WithTimeout(context.Background(), gatherBudget)
+		billed, err = s.gatherCompanyTime(gctx, co.ID, co.Name, from.Unix(), to.Unix(), args.AllowStaleDevice)
+		gcancel()
 		if err != nil {
 			return err
 		}
-		ticks = t
+		ctx, cancel = handlerCtx()
+
+		ticks = int64(len(billed.Ticks))
 		if ticks == 0 && !args.AllowEmpty {
 			return fmt.Errorf("no time tracked for %q in %s..%s; pass --allow-empty to override",
 				co.Name, from.Format("2006-01-02"), to.Format("2006-01-02"))
@@ -263,7 +274,7 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	// discount, priced with the line item's own rounding.
 	var autoTicks, autoCents int64
 	if co.BillingMode == "hourly" && !args.NoAutoDiscount && ticks > 0 {
-		autoTicks, err = s.unattendedOvernightTicks(ctx, co.ID, from.Unix(), to.Unix())
+		autoTicks, err = s.unattendedOvernightTicks(ctx, co.ID, from.Unix(), to.Unix(), billed.Ticks, billed.RemoteInputs)
 		if err != nil {
 			return fmt.Errorf("overnight discount: %w", err)
 		}
@@ -291,6 +302,25 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 		}
 	}()
 	qtx := s.Q.WithTx(tx)
+
+	// The period was resolved from lastSent before the gather, which can wait
+	// a minute for other devices, and net/rpc keeps running a handler after
+	// its client disconnects. A re-run in that window would read the same
+	// anchor and invoice the same period twice, so check it again on the
+	// transaction's own connection. An explicit --from and --to do not use
+	// the anchor.
+	if co.BillingMode == "hourly" && !(args.FromUnix > 0 && args.ToUnix > 0) {
+		cur, err := qtx.LastInvoiceSentForCompany(ctx, co.ID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			cur = 0
+		case err != nil:
+			return err
+		}
+		if cur != lastSent {
+			return fmt.Errorf("billing anchor moved while syncing (another invoice was issued for %q); run generate again", co.Name)
+		}
+	}
 
 	// Read the credit balance and ledger INSIDE the transaction, on qtx.
 	//
@@ -426,6 +456,10 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	reply.CreditRemainingCents = creditRemaining - applied
 	reply.AutoDiscountCents = autoCents
 	reply.AutoDiscountSeconds = autoTicks * int64(s.TickIntervalSeconds)
+	reply.Devices = billed.Devices
+	reply.StaleOverridden = len(billed.StaleNames) > 0
+	reply.StaleNotes = billed.StaleNotes
+	reply.SyncNotes = billed.SyncNotes
 	return nil
 }
 
@@ -648,42 +682,99 @@ func (s *AntitimelyService) InvoiceBalance(args rpcapi.InvoiceBalanceArgs, reply
 // night that straddles its start is cut at that night's last input.
 const overnightInputLookbackSec = 24 * 60 * 60
 
-// unattendedOvernightTicks counts the company's billed ticks in [from, to) that
-// invoice.UnattendedOvernight leaves uncharged. Only human inputs whose cwd
-// the current rules attribute to one of this company's projects count: a late
-// prompt for another client says nothing about this company's agents.
-func (s *AntitimelyService) unattendedOvernightTicks(ctx context.Context, companyID, from, to int64) (int64, error) {
-	ticks, err := s.Q.CompanyTickTimesInRange(ctx, store.CompanyTickTimesInRangeParams{
-		CompanyID: sql.NullInt64{Int64: companyID, Valid: true}, Ts: from, Ts_2: to,
-	})
-	if err != nil || len(ticks) == 0 {
-		return 0, err
+// unattendedOvernightTicks counts the billed ticks that invoice.UnattendedOvernight
+// leaves uncharged. ticks are the company's union ticks in [from, to). The
+// nights are cut at the last human input on any device: remoteInputs from the
+// other devices plus the local inputs whose cwd the current rules attribute to
+// one of this company's projects (a late prompt for another client says
+// nothing about this company's agents). Nights are the billing zone's.
+func (s *AntitimelyService) unattendedOvernightTicks(ctx context.Context, companyID, from, to int64, ticks, remoteInputs []int64) (int64, error) {
+	if len(ticks) == 0 {
+		return 0, nil
 	}
 	rows, err := s.Q.HumanInputsInRange(ctx, store.HumanInputsInRangeParams{Ts: from - overnightInputLookbackSec, Ts_2: to})
 	if err != nil {
 		return 0, err
 	}
-	var inputs []int64
-	if snap := s.Cache.Snapshot(); snap != nil && len(rows) > 0 {
-		projects, err := s.Q.ListProjectsWithCompany(ctx)
+	inputs := slices.Clone(remoteInputs)
+	if len(rows) > 0 {
+		m, err := s.newInputMatcher(ctx)
 		if err != nil {
 			return 0, err
 		}
-		companyOf := map[int64]int64{}
-		for _, p := range projects {
-			if p.CompanyID.Valid {
-				companyOf[p.ID] = p.CompanyID.Int64
-			}
-		}
 		for _, r := range rows {
-			sig := domain.Signal{Source: domain.SourceTranscript, Cwd: r.Cwd, WindowTitle: r.SessionID}
-			pid := domain.MatchRules(sig, snap.Rules)
-			if (pid != nil && companyOf[*pid] == companyID) || (pid == nil && companyParentFolder(r.Cwd, snap.Rules, companyOf) == companyID) {
+			if id, _ := m.company(r.Cwd, r.SessionID); id == companyID {
 				inputs = append(inputs, r.Ts)
 			}
 		}
 	}
-	return int64(len(invoice.UnattendedOvernight(ticks, inputs, time.Local))), nil
+	return int64(len(invoice.UnattendedOvernight(ticks, inputs, s.billingLoc()))), nil
+}
+
+// inputMatcher attributes human inputs to companies with the current rules.
+type inputMatcher struct {
+	rules     []domain.RuleSpec
+	companyOf map[int64]int64 // project id -> company id
+	names     map[int64]string
+}
+
+func (s *AntitimelyService) newInputMatcher(ctx context.Context) (*inputMatcher, error) {
+	m := &inputMatcher{companyOf: map[int64]int64{}, names: map[int64]string{}}
+	snap := s.Cache.Snapshot()
+	if snap == nil {
+		return m, nil
+	}
+	m.rules = snap.Rules
+	projects, err := s.Q.ListProjectsWithCompany(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range projects {
+		if p.CompanyID.Valid {
+			m.companyOf[p.ID] = p.CompanyID.Int64
+			m.names[p.CompanyID.Int64] = p.CompanyName.String
+		}
+	}
+	return m, nil
+}
+
+// company returns the company a transcript input belongs to (0 and "" if none).
+// A matching rule decides; with none, a parent folder that holds only one
+// company's tracked folders is that company's.
+func (m *inputMatcher) company(cwd, sessionID string) (int64, string) {
+	sig := domain.Signal{Source: domain.SourceTranscript, Cwd: cwd, WindowTitle: sessionID}
+	var id int64
+	if pid := domain.MatchRules(sig, m.rules); pid != nil {
+		id = m.companyOf[*pid]
+	} else {
+		id = companyParentFolder(cwd, m.rules, m.companyOf)
+	}
+	return id, m.names[id]
+}
+
+// companyForInput names the company a human input belongs to, or "".
+func (s *AntitimelyService) companyForInput(cwd, sessionID string) string {
+	resolve, err := s.inputResolver()
+	if err != nil {
+		return ""
+	}
+	return resolve(cwd, sessionID)
+}
+
+// inputResolver snapshots the rules once and returns a function that names the
+// company of any number of inputs, so a batch costs one query instead of one
+// per input.
+func (s *AntitimelyService) inputResolver() (func(cwd, sessionID string) string, error) {
+	ctx, cancel := handlerCtx()
+	defer cancel()
+	m, err := s.newInputMatcher(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return func(cwd, sessionID string) string {
+		_, name := m.company(cwd, sessionID)
+		return name
+	}, nil
 }
 
 // companyParentFolder returns the company whose tracked folders are the only

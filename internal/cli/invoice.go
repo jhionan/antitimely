@@ -16,7 +16,7 @@ import (
 
 func cmdInvoice(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: antitimely invoice <send|list|delete|generate|advance|balance|show-senders|setup> ...")
+		fmt.Fprintln(os.Stderr, "usage: antitimely invoice <send|list|delete|generate|hours|advance|balance|show-senders|setup> ...")
 		return 64
 	}
 	switch args[0] {
@@ -28,6 +28,8 @@ func cmdInvoice(args []string) int {
 		return invoiceDelete(args[1:])
 	case "generate":
 		return invoiceGenerate(args[1:])
+	case "hours":
+		return invoiceHours(args[1:])
 	case "advance":
 		return invoiceAdvance(args[1:])
 	case "balance":
@@ -58,11 +60,12 @@ func invoiceSend(args []string) int {
 
 	var sentAt int64
 	if *at != "" {
+		loc := billingLocation()
 		formats := []string{"2006-01-02", "2006-01-02 15:04", "2006-01-02T15:04:05"}
 		var t time.Time
 		var parseErr error
 		for _, f := range formats {
-			t, parseErr = time.ParseInLocation(f, *at, time.Local)
+			t, parseErr = time.ParseInLocation(f, *at, loc)
 			if parseErr == nil {
 				break
 			}
@@ -182,8 +185,8 @@ func invoiceDelete(args []string) int {
 
 func invoiceGenerate(args []string) int {
 	fs := flag.NewFlagSet("invoice generate", flag.ExitOnError)
-	from := fs.String("from", "", "Period start: YYYY-MM-DD or local YYYY-MM-DDTHH:MM:SS (defaults per billing mode)")
-	to := fs.String("to", "", "Period end (exclusive): YYYY-MM-DD or local YYYY-MM-DDTHH:MM:SS; for hourly billing it also becomes the next period's start (defaults per billing mode)")
+	from := fs.String("from", "", "Period start: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS in the billing zone (defaults per billing mode)")
+	to := fs.String("to", "", "Period end (exclusive): YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS in the billing zone; for hourly billing it also becomes the next period's start (defaults per billing mode)")
 	issueDate := fs.String("issue-date", "", "Date on the invoice: YYYY-MM-DD (default: today)")
 	note := fs.String("note", "", "Stored in invoices.note (not printed on PDF)")
 	dryRun := fs.Bool("dry-run", false, "Render PDF to a temp file without DB writes")
@@ -191,6 +194,7 @@ func invoiceGenerate(args []string) int {
 	discount := fs.String("discount", "", "Flat discount in the company's currency, e.g. 50 or 50.00")
 	noCredit := fs.Bool("no-credit", false, "Do not apply any outstanding advance credit")
 	noAutoDiscount := fs.Bool("no-auto-discount", false, "Charge unattended overnight time too (by default time after each night's last own input is not charged)")
+	allowStale := fs.Bool("allow-stale-device", false, "Bill even if another device did not sync (its latest hours may be missing)")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 64
@@ -201,21 +205,22 @@ func invoiceGenerate(args []string) int {
 		return 64
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: antitimely invoice generate <company> [--from=YYYY-MM-DD[THH:MM:SS]] [--to=YYYY-MM-DD[THH:MM:SS]] [--issue-date=YYYY-MM-DD] [--note=...] [--discount=AMOUNT] [--no-credit] [--no-auto-discount] [--dry-run] [--allow-empty]")
+		fmt.Fprintln(os.Stderr, "usage: antitimely invoice generate <company> [--from=YYYY-MM-DD[THH:MM:SS]] [--to=YYYY-MM-DD[THH:MM:SS]] [--issue-date=YYYY-MM-DD] [--note=...] [--discount=AMOUNT] [--no-credit] [--no-auto-discount] [--dry-run] [--allow-empty] [--allow-stale-device]")
 		return 64
 	}
 	company := fs.Arg(0)
-	fromUnix, err := parseOptionalDate(*from)
+	loc := billingLocation()
+	fromUnix, err := parseOptionalDate(*from, loc)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "invalid --from:", err)
 		return 64
 	}
-	toUnix, err := parseOptionalDate(*to)
+	toUnix, err := parseOptionalDate(*to, loc)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "invalid --to:", err)
 		return 64
 	}
-	issueUnix, err := parseOptionalDate(*issueDate)
+	issueUnix, err := parseOptionalDate(*issueDate, loc)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "invalid --issue-date:", err)
 		return 64
@@ -232,28 +237,167 @@ func invoiceGenerate(args []string) int {
 		DiscountCents:  discountCents,
 		NoCredit:       *noCredit,
 		NoAutoDiscount: *noAutoDiscount,
+
+		AllowStaleDevice: *allowStale,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	fmt.Print(formatGenerateOutput(reply, *dryRun))
+	openAndReveal(reply.PDFPath)
+	return 0
+}
+
+// formatGenerateOutput renders what `invoice generate` prints after the
+// daemon answered: the invoice line, the overnight and advance notes, then one
+// line per other device (and a warning for each that did not sync).
+func formatGenerateOutput(reply rpcapi.InvoiceGenerateReply, dryRun bool) string {
+	var b strings.Builder
 	tag := ""
-	if *dryRun {
+	if dryRun {
 		tag = " (dry-run)"
 	}
-	fmt.Printf("Generated %s%s — %s\n", reply.Number, tag, reply.PDFPath)
+	fmt.Fprintf(&b, "Generated %s%s — %s\n", reply.Number, tag, reply.PDFPath)
 	if reply.AutoDiscountCents > 0 {
-		fmt.Printf("Overnight not charged: %.2f h (%s), included in the discount\n",
+		fmt.Fprintf(&b, "Overnight not charged: %.2f h (%s), included in the discount\n",
 			float64(reply.AutoDiscountSeconds)/3600,
 			invoice.FormatMoney(reply.AutoDiscountCents, reply.Currency))
 	}
 	if reply.CreditAppliedCents > 0 {
-		fmt.Printf("Advance applied: %s (remaining %s)\n",
+		fmt.Fprintf(&b, "Advance applied: %s (remaining %s)\n",
 			invoice.FormatMoney(reply.CreditAppliedCents, reply.Currency),
 			invoice.FormatMoney(reply.CreditRemainingCents, reply.Currency))
 	}
-	openAndReveal(reply.PDFPath)
+	b.WriteString(formatDeviceLines(reply.Devices))
+	b.WriteString(formatSyncNotes(reply.StaleOverridden, reply.StaleNotes, reply.SyncNotes))
+	return b.String()
+}
+
+// formatDeviceLines is one summary line per device. A device taken back
+// (revoked) is marked retired: its already-uploaded hours still count.
+func formatDeviceLines(devices []rpcapi.DeviceHours) string {
+	var b strings.Builder
+	for _, d := range devices {
+		name := d.Name
+		if d.Retired {
+			name += " (retired)"
+		}
+		fmt.Fprintf(&b, "  %s: %s h (untagged %s h, late %s h)\n",
+			name, hoursText(d.Seconds), hoursText(d.UntaggedSeconds), hoursText(d.LateSeconds))
+	}
+	return b.String()
+}
+
+// formatSyncNotes prints what the result is missing or what looks wrong about
+// the other devices' data. The stale notes appear only when the override was
+// used (otherwise the daemon refused and nothing is printed); the sync notes
+// are complete WARNING/NOTE lines and always appear.
+func formatSyncNotes(staleOverridden bool, staleNotes, syncNotes []string) string {
+	var b strings.Builder
+	if staleOverridden {
+		for _, n := range staleNotes {
+			fmt.Fprintf(&b, "WARNING: %s\n", n)
+		}
+	}
+	for _, n := range syncNotes {
+		b.WriteString(n + "\n")
+	}
+	return b.String()
+}
+
+// hoursText is seconds as hours with two decimals.
+func hoursText(seconds int64) string {
+	return fmt.Sprintf("%.2f", float64(seconds)/3600)
+}
+
+const invoiceHoursUsage = "usage: antitimely invoice hours --from=YYYY-MM-DD[THH:MM[:SS]] --to=YYYY-MM-DD[THH:MM[:SS]] [--allow-stale-device] <company>"
+
+// invoiceHours prints a company's hours in a window per day and device, the
+// union an invoice for that window would bill. Read-only.
+func invoiceHours(args []string) int {
+	fs := flag.NewFlagSet("invoice hours", flag.ContinueOnError)
+	from := fs.String("from", "", "Window start: YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS] in the billing zone (required)")
+	to := fs.String("to", "", "Window end (exclusive), same formats (required)")
+	allowStale := fs.Bool("allow-stale-device", false, "Report even if another device did not sync (its latest hours may be missing)")
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintln(os.Stderr, invoiceHoursUsage)
+		return 64
+	}
+	if fs.NArg() != 1 || *from == "" || *to == "" {
+		fmt.Fprintln(os.Stderr, invoiceHoursUsage)
+		return 64
+	}
+	loc := billingLocation()
+	fromUnix, err := parseOptionalDate(*from, loc)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "invalid --from:", err)
+		return 64
+	}
+	toUnix, err := parseOptionalDate(*to, loc)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "invalid --to:", err)
+		return 64
+	}
+	if toUnix <= fromUnix {
+		fmt.Fprintln(os.Stderr, "--to must be after --from")
+		return 64
+	}
+
+	client, code := dialOrExit()
+	if client == nil {
+		return code
+	}
+	defer client.Close()
+	announceSyncWait()
+	var reply rpcapi.CompanyHoursReply
+	if err := client.Call(rpcapi.ServiceName+".CompanyHours", rpcapi.CompanyHoursArgs{
+		Company: fs.Arg(0), FromUnix: fromUnix, ToUnix: toUnix, AllowStaleDevice: *allowStale,
+	}, &reply); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Print(formatHoursTable(reply))
 	return 0
+}
+
+// formatHoursTable renders the per-day hours: total (the union an invoice
+// bills), this machine, and one column per other device, ending with a TOTAL
+// row and the per-device summary.
+func formatHoursTable(reply rpcapi.CompanyHoursReply) string {
+	const dateWidth = 10
+	headers := []string{"total", rpcapi.LocalDeviceKey}
+	for _, d := range reply.Devices {
+		headers = append(headers, d.Name)
+	}
+	widths := make([]int, len(headers))
+	for i, h := range headers {
+		widths[i] = max(len(h), 5)
+	}
+	var b strings.Builder
+	row := func(label string, cells []string) {
+		fmt.Fprintf(&b, "%-*s", dateWidth, label)
+		for i, c := range cells {
+			fmt.Fprintf(&b, "  %*s", widths[i], c)
+		}
+		b.WriteByte('\n')
+	}
+	row("date", headers)
+	for _, day := range reply.Days {
+		cells := []string{hoursText(day.Seconds), hoursText(day.ByDevice[rpcapi.LocalDeviceKey])}
+		for _, d := range reply.Devices {
+			cells = append(cells, hoursText(day.ByDevice[d.Name]))
+		}
+		row(day.Date, cells)
+	}
+	cells := []string{hoursText(reply.TotalSeconds), hoursText(reply.LocalSeconds)}
+	for _, d := range reply.Devices {
+		cells = append(cells, hoursText(d.Seconds))
+	}
+	row("TOTAL", cells)
+	b.WriteString(formatDeviceLines(reply.Devices))
+	b.WriteString(formatSyncNotes(reply.StaleOverridden, reply.StaleNotes, reply.SyncNotes))
+	return b.String()
 }
 
 func invoiceAdvance(args []string) int {
@@ -280,7 +424,7 @@ func invoiceAdvance(args []string) int {
 		fmt.Fprintln(os.Stderr, "--amount is required and must be positive")
 		return 64
 	}
-	issueUnix, err := parseOptionalDate(*issueDate)
+	issueUnix, err := parseOptionalDate(*issueDate, billingLocation())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "invalid --issue-date:", err)
 		return 64
@@ -424,16 +568,17 @@ func parseMoneyCents(s string) (int64, error) {
 	return int64(math.Round(f * 100)), nil
 }
 
-// parseOptionalDate parses a local date (YYYY-MM-DD, midnight) or a local
-// date-time (YYYY-MM-DDTHH:MM[:SS]). The time forms let a billing window end
+// parseOptionalDate parses a date (YYYY-MM-DD, midnight) or a date-time
+// (YYYY-MM-DDTHH:MM[:SS]) read in loc, the billing zone, so the same text names
+// the same instant on every device. The time forms let a billing window end
 // mid-day, e.g. when an invoice is reissued with its original cutoff.
-func parseOptionalDate(s string) (int64, error) {
+func parseOptionalDate(s string, loc *time.Location) (int64, error) {
 	if s == "" {
 		return 0, nil
 	}
 	var firstErr error
 	for _, layout := range []string{"2006-01-02", "2006-01-02T15:04:05", "2006-01-02T15:04"} {
-		t, err := time.ParseInLocation(layout, s, time.Local)
+		t, err := time.ParseInLocation(layout, s, loc)
 		if err == nil {
 			return t.Unix(), nil
 		}

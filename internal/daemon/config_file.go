@@ -17,6 +17,8 @@ import (
 type FileConfig struct {
 	SyncEndpoint          string   `yaml:"sync_endpoint,omitempty"`
 	SyncTokenFile         string   `yaml:"sync_token_file,omitempty"`
+	SyncInterval          string   `yaml:"sync_interval,omitempty"`
+	BillingZone           string   `yaml:"billing_zone,omitempty"`
 	Interval              string   `yaml:"interval,omitempty"`
 	IdleThreshold         string   `yaml:"idle_threshold,omitempty"`
 	AgentCPUThreshold     uint64   `yaml:"agent_cpu_threshold,omitempty"`
@@ -67,15 +69,59 @@ func LoadFileConfig(path string) (FileConfig, error) {
 
 // ApplyTo merges non-empty values from fc into cfg in place. Returns an error
 // if a duration field can't be parsed or a ~-prefixed path can't be expanded.
+//
+// A bad sync or billing-zone value never stops the other fields from being
+// applied: they would silently revert to their defaults. Both groups run and
+// their errors are joined.
 func (fc FileConfig) ApplyTo(cfg *Config) error {
-	if fc.SyncEndpoint != "" || fc.SyncTokenFile != "" {
-		filename, err := expandHome(fc.SyncTokenFile)
-		if err != nil {
-			return fmt.Errorf("sync_token_file: %w", err)
-		}
-		cfg.Sync.Endpoint, cfg.Sync.TokenFile = fc.SyncEndpoint, filename
-	}
+	return errors.Join(fc.applySyncAndZone(cfg), fc.applyCore(cfg))
+}
 
+func (fc FileConfig) applySyncAndZone(cfg *Config) error {
+	return errors.Join(fc.applySyncEndpoint(cfg), fc.applySyncInterval(cfg), fc.applyBillingZone(cfg))
+}
+
+func (fc FileConfig) applySyncEndpoint(cfg *Config) error {
+	if fc.SyncEndpoint == "" && fc.SyncTokenFile == "" {
+		return nil
+	}
+	filename, err := expandHome(fc.SyncTokenFile)
+	if err != nil {
+		return fmt.Errorf("sync_token_file: %w", err)
+	}
+	cfg.Sync.Endpoint, cfg.Sync.TokenFile = fc.SyncEndpoint, filename
+	return nil
+}
+
+func (fc FileConfig) applySyncInterval(cfg *Config) error {
+	if fc.SyncInterval == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(fc.SyncInterval)
+	if err != nil {
+		return fmt.Errorf("sync_interval: %w", err)
+	}
+	if d <= 0 {
+		return fmt.Errorf("sync_interval: must be positive, got %q", fc.SyncInterval)
+	}
+	// The 15s..1h range is enforced where the worker is configured.
+	cfg.Sync.Interval = d
+	return nil
+}
+
+func (fc FileConfig) applyBillingZone(cfg *Config) error {
+	if fc.BillingZone == "" {
+		return nil
+	}
+	probe := Config{BillingZone: fc.BillingZone}
+	if _, err := probe.Location(); err != nil {
+		return err
+	}
+	cfg.BillingZone = fc.BillingZone
+	return nil
+}
+
+func (fc FileConfig) applyCore(cfg *Config) error {
 	if fc.Interval != "" {
 		d, err := time.ParseDuration(fc.Interval)
 		if err != nil {
@@ -282,6 +328,14 @@ agent_busy_fall_ticks: 3
 # Opt in to remote project and time sync by setting both fields.
 # sync_endpoint: https://sync.example.com
 # sync_token_file: ~/.antitimely/device.json
+# How often this device uploads its company time (15s to 1h). The server can
+# also ask for an immediate flush when an invoice is generated.
+# sync_interval: 5m
+
+# Time zone that groups invoice days and defines the overnight window
+# (21:00-07:00). Every timestamp is stored as UTC, so the two machines may sit
+# in different zones. Any IANA name, e.g. Europe/Madrid or America/Toronto.
+# billing_zone: Europe/Madrid
 
 # Count Claude Code work (incl. remote-driven and planning sessions) by watching
 # session transcripts. Captures work that produces no local CPU/focus. Transcript

@@ -65,6 +65,30 @@ var migrations = []string{
 	`
 	ALTER TABLE clickup_oauth ADD COLUMN device_id TEXT REFERENCES devices(id);
 	`,
+	`
+	CREATE TABLE activity_hours (
+		device_id TEXT NOT NULL REFERENCES devices(id),
+		hour_start INTEGER NOT NULL, revision INTEGER NOT NULL,
+		untagged_seconds INTEGER NOT NULL DEFAULT 0, changed_unix INTEGER NOT NULL,
+		PRIMARY KEY (device_id, hour_start)
+	) STRICT;
+	CREATE TABLE activity_spans (
+		device_id TEXT NOT NULL, hour_start INTEGER NOT NULL,
+		company TEXT NOT NULL, start_unix INTEGER NOT NULL, end_unix INTEGER NOT NULL,
+		PRIMARY KEY (device_id, hour_start, company, start_unix),
+		FOREIGN KEY (device_id, hour_start) REFERENCES activity_hours(device_id, hour_start)
+	) STRICT;
+	CREATE INDEX activity_spans_company ON activity_spans(company, start_unix);
+	CREATE TABLE activity_inputs (
+		device_id TEXT NOT NULL REFERENCES devices(id),
+		company TEXT NOT NULL, ts INTEGER NOT NULL,
+		PRIMARY KEY (device_id, company, ts)
+	) STRICT;
+	CREATE TABLE device_sync (
+		device_id TEXT PRIMARY KEY REFERENCES devices(id),
+		last_push_unix INTEGER NOT NULL
+	) STRICT;
+	`,
 }
 
 func Open(ctx context.Context, filename string) (*sql.DB, error) {

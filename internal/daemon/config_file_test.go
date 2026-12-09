@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadFileConfig_Missing(t *testing.T) {
@@ -142,5 +144,97 @@ func TestParseConfig_TranscriptDefaultsAndOverrides(t *testing.T) {
 	}
 	if len(cfg.TranscriptRoots) != 1 || cfg.TranscriptRoots[0] != "/tmp/x" {
 		t.Fatalf("roots = %v, want [/tmp/x]", cfg.TranscriptRoots)
+	}
+}
+
+func TestConfigBillingZoneAndSyncInterval(t *testing.T) {
+	cfg, err := DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BillingZone != "Europe/Madrid" {
+		t.Fatalf("default billing zone = %q", cfg.BillingZone)
+	}
+	loc, err := cfg.Location()
+	if err != nil || loc.String() != "Europe/Madrid" {
+		t.Fatalf("Location() = %v, %v", loc, err)
+	}
+
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte("billing_zone: America/Toronto\nsync_interval: 10s\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fc, err := LoadFileConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fc.BillingZone != "America/Toronto" || fc.SyncInterval != "10s" {
+		t.Fatalf("parsed %+v", fc)
+	}
+	if err := fc.ApplyTo(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if loc, err := cfg.Location(); err != nil || loc.String() != "America/Toronto" {
+		t.Errorf("Location() = %v, %v, want America/Toronto", loc, err)
+	}
+	// 10s is below the client's 15s floor; rejecting it is the sync client's job.
+	if cfg.Sync.Interval != 10*time.Second {
+		t.Errorf("Sync.Interval = %v, want 10s", cfg.Sync.Interval)
+	}
+
+	bad := Config{BillingZone: "Europe/Madrid"}
+	err = FileConfig{BillingZone: "Mars/Olympus"}.ApplyTo(&bad)
+	if err == nil || !strings.Contains(err.Error(), "billing_zone") || !strings.Contains(err.Error(), "unknown time zone") {
+		t.Errorf("bad zone error = %v", err)
+	}
+	if bad.BillingZone != "Europe/Madrid" {
+		t.Errorf("a rejected zone changed the config to %q", bad.BillingZone)
+	}
+	if err := (FileConfig{SyncInterval: "soon"}).ApplyTo(&bad); err == nil || !strings.Contains(err.Error(), "sync_interval") {
+		t.Errorf("bad sync_interval error = %v", err)
+	}
+	if _, err := (Config{BillingZone: "Mars/Olympus"}).Location(); err == nil {
+		t.Error("Location() accepted an unknown zone")
+	}
+	if loc, err := (Config{}).Location(); err != nil || loc.String() != "Europe/Madrid" {
+		t.Errorf("zero Config location = %v, %v, want the Europe/Madrid default", loc, err)
+	}
+}
+
+func TestDefaultConfigYAMLDocumentsBillingZoneAndSyncInterval(t *testing.T) {
+	y := DefaultConfigYAML()
+	for _, want := range []string{"billing_zone: Europe/Madrid", "sync_interval: 5m"} {
+		if !strings.Contains(y, want) {
+			t.Errorf("DefaultConfigYAML lacks %q", want)
+		}
+	}
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte(y), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fc, err := LoadFileConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{}
+	if err := fc.ApplyTo(&cfg); err != nil {
+		t.Fatalf("the shipped example must apply cleanly: %v", err)
+	}
+}
+
+// A bad billing_zone or sync_interval used to return before the later fields
+// were applied, silently reverting them to their defaults.
+func TestApplyToKeepsApplyingAfterABadSyncOrZoneValue(t *testing.T) {
+	cfg := Config{BillingZone: "Europe/Madrid", IntervalSeconds: 5}
+	err := FileConfig{BillingZone: "Mars/Olympus", SyncInterval: "soon", Interval: "7s", IdleThreshold: "90s",
+		AgentCPUThreshold: 12, DBPath: "/tmp/x.sqlite"}.ApplyTo(&cfg)
+	if err == nil || !strings.Contains(err.Error(), "billing_zone") || !strings.Contains(err.Error(), "sync_interval") {
+		t.Fatalf("err = %v, want both bad values reported", err)
+	}
+	if cfg.IntervalSeconds != 7 || cfg.IdleThresholdSec != 90 || cfg.AgentCPUThresh != 12 || cfg.DBPath != "/tmp/x.sqlite" {
+		t.Errorf("later fields not applied: interval=%d idle=%d cpu=%v db=%q", cfg.IntervalSeconds, cfg.IdleThresholdSec, cfg.AgentCPUThresh, cfg.DBPath)
+	}
+	if cfg.BillingZone != "Europe/Madrid" {
+		t.Errorf("a rejected zone changed the config to %q", cfg.BillingZone)
 	}
 }

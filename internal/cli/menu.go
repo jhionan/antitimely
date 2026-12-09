@@ -331,6 +331,7 @@ func invoiceGenerateFlow(stdin *bufio.Scanner) {
 	if preview.PDFPath != "" {
 		_ = os.Remove(preview.PDFPath)
 	}
+	fmt.Print(formatSyncNotes(preview.StaleOverridden, preview.StaleNotes, preview.SyncNotes))
 	fmt.Printf("\nAbout to generate:\n  %s\n", formatInvoicePreview(preview))
 
 	confirm, ok := promptLine(stdin, "Generate this invoice? [y/N]: ")
@@ -353,6 +354,8 @@ func invoiceGenerateFlow(stdin *bufio.Scanner) {
 			invoice.FormatMoney(reply.CreditAppliedCents, reply.Currency),
 			invoice.FormatMoney(reply.CreditRemainingCents, reply.Currency))
 	}
+	fmt.Print(formatDeviceLines(reply.Devices))
+	fmt.Print(formatSyncNotes(reply.StaleOverridden, reply.StaleNotes, reply.SyncNotes))
 	openAndReveal(reply.PDFPath)
 }
 

@@ -294,25 +294,62 @@ If you build something on top, exit codes are stable: `0` success, `1` runtime e
 
 ## Optional device sync
 
-The Go sync server exposes Connect RPCs defined in the [versioned protobuf schema](api/antitimely/sync/v1/sync.proto). The daemon can run locally without a server or network access.
+Sync lets two Macs bill one company as a single union of time. It is off until both keys below are set; the daemon runs fine without a server or network. The server's RPCs are defined in the [versioned protobuf schema](api/antitimely/sync/v1/sync.proto).
+
+**What leaves a device.** Every `sync_interval` (default 5 minutes, 15 s to 1 h; also on shutdown and when the server asks) a device uploads, per UTC hour: merged time spans per **company** (only projects whose company is set and not paused), the number of **untagged** seconds, and the timestamps of your own prompts, already resolved to a company. Observations, rules, window titles, file paths and project names stay local, and untagged time is never uploaded as spans, so it can never be billed from another machine. Changed hours are found by a watermark scan plus dirty-hour marks for retags, deletes, pausing, company changes, backfills and company renames. Uploads are idempotent.
+
+**On-demand sync.** Each device keeps an outbound `WatchCommands` stream open to the server. When you run `atl invoice generate` or `atl invoice hours`, this Mac asks every other device to flush and waits up to 30 s for each to acknowledge. If any other, non-revoked device did not acknowledge (asleep or offline), **or the sync server is unreachable, or sync failed to start** (see `atl sync status`), the command refuses and says which; pass `--allow-stale-device` to continue without those hours. An override always prints `WARNING:` lines saying what is missing, including `sync server unreachable; ALL hours of other devices are missing from this result` when no device could be listed. It then bills the union of this Mac's own ticks and the other devices' spans, per company. Only the Mac that hosts the server should generate invoices.
+
+- `atl invoice generate [--allow-stale-device] <company>` prints one line per other device: `name: X h (untagged Y h, late Z h)`; a revoked device reads `name (retired): ...`. **Late** hours are informational and **never billed automatically**: another device's hours in UTC hours that end at or before the billing window's start and that changed or arrived after the previous invoice was created. The hour that contains the window start is excluded, so a late sliver inside it goes unreported. Before billing any late time, reconcile it with `atl invoice hours` for the previous invoice's window.
+- When another device uploaded time under a company name that does not exist on this machine (for example `Bclouder` against `BClouder`), the command prints `WARNING: <device> uploaded <H.HH> h under company "<name>", which does not exist on this machine (names are case-sensitive)`; a device with 15 minutes or more of untagged time in the period adds `NOTE: <device> has <H.HH> h untagged time in this period`.
+- `atl invoice hours --from=YYYY-MM-DD[THH:MM[:SS]] --to=... [--allow-stale-device] <company>` is read-only: per day, the union total, this machine and each other device. Use it to reconcile before invoicing.
+- `atl sync status` shows the hours waiting to upload and the last successful upload.
+
+Config keys (in `~/.antitimely/config.yaml`): `sync_endpoint`, `sync_token_file`, `sync_interval`, and `billing_zone` (default `Europe/Madrid`). `billing_zone` groups invoice days, defines the 21:00-07:00 overnight rule and parses `--from`/`--to`, so both Macs agree on where a day ends even in different time zones. Everything is stored as UTC.
+
+### Setup
+
+1. **Host Mac: build and create the account.**
+   ```sh
+   go build -o antitimely-server ./cmd/antitimely-server
+   ./antitimely-server create-account -db /var/lib/antitimely/sync.sqlite -name team -out account.token
+   ```
+2. **Serve on loopback and publish with Tailscale.** The server only accepts plaintext on a loopback address.
+   ```sh
+   ./antitimely-server serve -db /var/lib/antitimely/sync.sqlite -listen 127.0.0.1:8080
+   tailscale serve --bg --https=443 http://127.0.0.1:8080
+   ```
+   Put `serve` under launchd (a `KeepAlive` agent running the command above) so it restarts after reboot. Back the database up with SQLite's online backup API or with the server stopped.
+3. **Register one device per Mac, the host included** (the host needs its own credentials to ask the others to sync). Each registration writes its own file; the server refuses to overwrite an existing one:
+   ```sh
+   ./antitimely-server register-device -url https://<host>.<tailnet>.ts.net -account-token-file account.token -name host-mac -out host-device.json
+   ./antitimely-server register-device -url https://<host>.<tailnet>.ts.net -account-token-file account.token -name other-mac -out other-device.json
+   ```
+   Copy `host-device.json` to the host's `~/.antitimely/device.json` and `other-device.json` to the other Mac's `~/.antitimely/device.json`. **Never put one device credential on two Macs:** with the same device id the server cannot tell them apart, so each Mac drops the other's spans and the invoice is silently short. Keep `account.token` on the host.
+4. **Make company names match exactly, before enabling sync.** Spans are keyed by company name, case-sensitive. Create the same companies (`Rumo`, `VCNA`, `BClouder`) on the other Mac, copy the billing settings, and copy the cwd rules so its work lands in those companies. Renaming a company on one Mac makes the old name a different company for billing. Human inputs are matched to companies by those rules, and the daemon sends them again whenever the rules or company names change, but do the rules first anyway so the first upload is complete.
+5. **Configure each Mac** and restart its daemon (`atl restart`):
+   ```yaml
+   sync_endpoint: https://<host>.<tailnet>.ts.net
+   sync_token_file: ~/.antitimely/device.json
+   sync_interval: 5m
+   ```
+   Each database binds to its first endpoint and device so history cannot go to another account by a config edit. Remove both keys to pause sync.
+
+Protect `account.token`. To retire a device, revoke it with the server's `RevokeDevice` RPC using the account token. `antitimely-server` has no subcommand for this, so call the endpoint directly (the device ID is the `device_id` in that Mac's `device.json`):
 
 ```sh
-go build -o antitimely-server ./cmd/antitimely-server
-./antitimely-server create-account -db /var/lib/antitimely/sync.sqlite -name team -out account.token
-./antitimely-server serve -db /var/lib/antitimely/sync.sqlite -listen 127.0.0.1:8080
-./antitimely-server register-device -url https://sync.example.com -account-token-file account.token -name laptop -out device.json
+curl -X POST https://<host>.<tailnet>.ts.net/antitimely.sync.v1.SyncService/RevokeDevice \
+  -H "Authorization: Bearer $(cat account.token)" -H 'Content-Type: application/json' \
+  -d '{"deviceId": "<device id>"}'
 ```
 
-Run the server on loopback behind an HTTPS reverse proxy, or supply `-tls-cert` and `-tls-key` to serve HTTPS directly. Keep the SQLite database in persistent storage and back it up with SQLite's online backup API or a stopped server. Protect the account token and copy only the device credential file to the tracker machine.
+A revoked device no longer blocks invoice generation as stale; its hours already uploaded stay in the union and are listed as `(retired)`. There is no command to drop a retired device's hours, so check the device id before revoking.
 
-Set these keys in the daemon's YAML config and restart it.
+**To verify on a real tailnet** (not covered by automated tests):
 
-```yaml
-sync_endpoint: https://sync.example.com
-sync_token_file: ~/.antitimely/device.json
-```
-
-The daemon queues project names and assigned time intervals recorded after opt-in. Observation details, rules, window titles, and file paths stay local. Upload retries are idempotent. Use `antitimely sync status` to see the queue and the most recent result. Set both keys to empty to pause sync. Each database is bound to its first endpoint and device to prevent sending history to another account.
+- [ ] The `WatchCommands` heartbeat stream survives `tailscale serve`: leave both Macs idle for 5 minutes, then run `atl invoice hours` for a recent window. The other Mac must acknowledge; a stream the proxy buffered or dropped shows up as that Mac not acknowledging. If so, the watch loop needs a long-poll instead.
+- [ ] Run `atl invoice generate --dry-run BClouder` with the other Mac awake (succeeds, lists it), then with it asleep (refuses naming it), then again with `--allow-stale-device`.
+- [ ] Compare daemon CPU over an hour with sync on versus off (`make bench-sync` covers the in-process figure only).
 
 Account-authenticated RPCs list device projects, link projects across devices to a shared group, and report the union of time intervals by project and across the account. Devices can only upload under their own identity. Projects with the same name remain distinct until explicitly linked.
 
