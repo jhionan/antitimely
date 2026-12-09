@@ -69,34 +69,59 @@ func LoadFileConfig(path string) (FileConfig, error) {
 
 // ApplyTo merges non-empty values from fc into cfg in place. Returns an error
 // if a duration field can't be parsed or a ~-prefixed path can't be expanded.
+//
+// A bad sync or billing-zone value never stops the other fields from being
+// applied: they would silently revert to their defaults. Both groups run and
+// their errors are joined.
 func (fc FileConfig) ApplyTo(cfg *Config) error {
-	if fc.SyncEndpoint != "" || fc.SyncTokenFile != "" {
-		filename, err := expandHome(fc.SyncTokenFile)
-		if err != nil {
-			return fmt.Errorf("sync_token_file: %w", err)
-		}
-		cfg.Sync.Endpoint, cfg.Sync.TokenFile = fc.SyncEndpoint, filename
-	}
+	return errors.Join(fc.applySyncAndZone(cfg), fc.applyCore(cfg))
+}
 
-	if fc.SyncInterval != "" {
-		d, err := time.ParseDuration(fc.SyncInterval)
-		if err != nil {
-			return fmt.Errorf("sync_interval: %w", err)
-		}
-		if d <= 0 {
-			return fmt.Errorf("sync_interval: must be positive, got %q", fc.SyncInterval)
-		}
-		// The 15s..1h range is enforced where the worker is configured.
-		cfg.Sync.Interval = d
-	}
-	if fc.BillingZone != "" {
-		probe := Config{BillingZone: fc.BillingZone}
-		if _, err := probe.Location(); err != nil {
-			return err
-		}
-		cfg.BillingZone = fc.BillingZone
-	}
+func (fc FileConfig) applySyncAndZone(cfg *Config) error {
+	return errors.Join(fc.applySyncEndpoint(cfg), fc.applySyncInterval(cfg), fc.applyBillingZone(cfg))
+}
 
+func (fc FileConfig) applySyncEndpoint(cfg *Config) error {
+	if fc.SyncEndpoint == "" && fc.SyncTokenFile == "" {
+		return nil
+	}
+	filename, err := expandHome(fc.SyncTokenFile)
+	if err != nil {
+		return fmt.Errorf("sync_token_file: %w", err)
+	}
+	cfg.Sync.Endpoint, cfg.Sync.TokenFile = fc.SyncEndpoint, filename
+	return nil
+}
+
+func (fc FileConfig) applySyncInterval(cfg *Config) error {
+	if fc.SyncInterval == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(fc.SyncInterval)
+	if err != nil {
+		return fmt.Errorf("sync_interval: %w", err)
+	}
+	if d <= 0 {
+		return fmt.Errorf("sync_interval: must be positive, got %q", fc.SyncInterval)
+	}
+	// The 15s..1h range is enforced where the worker is configured.
+	cfg.Sync.Interval = d
+	return nil
+}
+
+func (fc FileConfig) applyBillingZone(cfg *Config) error {
+	if fc.BillingZone == "" {
+		return nil
+	}
+	probe := Config{BillingZone: fc.BillingZone}
+	if _, err := probe.Location(); err != nil {
+		return err
+	}
+	cfg.BillingZone = fc.BillingZone
+	return nil
+}
+
+func (fc FileConfig) applyCore(cfg *Config) error {
 	if fc.Interval != "" {
 		d, err := time.ParseDuration(fc.Interval)
 		if err != nil {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -90,9 +91,29 @@ func waitingHours(ctx context.Context, q queryer, watermark, tickSec int64, limi
 // SetInputCompany installs the function that maps a human input's working
 // directory and session to a company name. Without it inputs are not uploaded.
 func (w *Worker) SetInputCompany(f func(cwd, sessionID string) string) {
+	w.SetInputResolver(func() (func(cwd, sessionID string) string, error) { return f, nil })
+}
+
+// SetInputResolver installs a factory that is called once per upload request
+// and returns the function that maps a human input's working directory and
+// session to a company name, so the rules are read once per batch instead of
+// once per input. When the factory fails the inputs wait for the next flush.
+func (w *Worker) SetInputResolver(factory func() (func(cwd, sessionID string) string, error)) {
 	w.mu.Lock()
-	w.resolver = f
+	w.resolver = factory
 	w.mu.Unlock()
+}
+
+// ResetInputs makes the next flush re-evaluate every human input. Call it when
+// the rules that map inputs to companies changed: an input that resolved to no
+// company earlier is otherwise never sent. The server keeps one row per input,
+// so inputs sent twice are not counted twice. It waits for a flush in progress,
+// which would otherwise move the watermark straight back.
+func (w *Worker) ResetInputs(ctx context.Context) error {
+	w.flushMu.Lock()
+	defer w.flushMu.Unlock()
+	_, err := w.db.ExecContext(ctx, `UPDATE sync_progress SET input_rowid_watermark = 0`)
+	return err
 }
 
 // Flush uploads everything that changed since the last successful flush, in
@@ -153,7 +174,7 @@ func (w *Worker) flushChunk(ctx context.Context) (sent int, more bool, err error
 // the request is in flight re-marks its hour instead of being erased.
 func (w *Worker) claim(ctx context.Context) (*claim, error) {
 	w.mu.Lock()
-	resolve := w.resolver
+	factory := w.resolver
 	w.mu.Unlock()
 
 	tx, err := w.db.BeginTx(ctx, nil)
@@ -173,7 +194,7 @@ func (w *Worker) claim(ctx context.Context) (*claim, error) {
 		return nil, err
 	}
 	var rows []humanInput
-	if resolve != nil {
+	if factory != nil {
 		if rows, err = readInputs(ctx, tx, inputWatermark); err != nil {
 			return nil, err
 		}
@@ -236,6 +257,15 @@ func (w *Worker) claim(ctx context.Context) (*claim, error) {
 	}
 	// Resolve companies only after the connection is back in the pool: the
 	// resolver is free to read the database.
+	resolve, err := (func(string, string) string)(nil), error(nil)
+	if len(rows) > 0 {
+		if resolve, err = factory(); err != nil || resolve == nil {
+			// Leave the inputs for the next flush rather than dropping them.
+			slog.Warn("sync input resolver unavailable", "error", err)
+			c.more = partial
+			return c, nil
+		}
+	}
 	budget := maxRequestBytes - proto.Size(&v1.PushActivityRequest{DeviceId: w.device, Hours: c.hours})
 	for _, in := range rows {
 		company := resolve(in.cwd, in.session)

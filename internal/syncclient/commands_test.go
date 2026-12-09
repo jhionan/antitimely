@@ -571,7 +571,7 @@ func TestActivityReturnsOtherDevicesOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := e.a.worker.Activity(e.ctx, "BClouder", hour0, hour0+3600, syncclient.LateQuery{BeforeUnix: hour0 + 3600, ChangedAfterUnix: 0})
+	got, err := e.a.worker.Activity(e.ctx, "BClouder", hour0, hour0+3600, hour0, syncclient.LateQuery{BeforeUnix: hour0 + 3600, ChangedAfterUnix: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,6 +593,40 @@ func TestActivityReturnsOtherDevicesOnly(t *testing.T) {
 	}
 	if got[0].Inputs != nil && len(got[0].Inputs) != 0 {
 		t.Fatalf("inputs %v", got[0].Inputs)
+	}
+}
+
+func TestActivityCarriesRetiredOtherCompaniesAndInputWindow(t *testing.T) {
+	e := newPairEnv(t)
+	e.b.exec(e, `INSERT INTO companies (id, name, created_at) VALUES (2, 'Other', 1)`)
+	e.b.exec(e, `INSERT INTO projects (id, name, company_id, created_at) VALUES (2, 'p2', 2, 1)`)
+	e.b.tick(e, 1000)
+	e.b.exec(e, `INSERT INTO ticks VALUES (?, 1, 2)`, hour0+2000)
+	e.b.exec(e, `INSERT INTO ticks VALUES (?, 1, 2)`, hour0+2005)
+	e.b.worker.SetInputCompany(func(string, string) string { return "BClouder" })
+	e.b.exec(e, `INSERT INTO human_inputs VALUES (?, 's1', '/x'), (?, 's2', '/x')`, hour0-100, hour0+100)
+	if _, err := e.b.worker.Flush(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.remote.ExecContext(e.ctx, `UPDATE devices SET revoked = 1 WHERE id = ?`, e.b.id); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.a.worker.Activity(e.ctx, "BClouder", hour0, hour0+3600, hour0-3600, syncclient.LateQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !got[0].Retired {
+		t.Fatalf("devices %+v, want the revoked device flagged retired", got)
+	}
+	if len(got[0].Inputs) != 2 || got[0].Inputs[0] != hour0-100 {
+		t.Fatalf("inputs %v, want both (input window widened)", got[0].Inputs)
+	}
+	if len(got[0].OtherCompanies) != 1 || got[0].OtherCompanies[0] != (syncclient.CompanySeconds{Company: "Other", Seconds: 10}) {
+		t.Fatalf("other companies %+v", got[0].OtherCompanies)
+	}
+	got, err = e.a.worker.Activity(e.ctx, "BClouder", hour0, hour0+3600, hour0, syncclient.LateQuery{})
+	if err != nil || len(got[0].Inputs) != 1 {
+		t.Fatalf("inputs %v (%v), want only the one inside the window", got[0].Inputs, err)
 	}
 }
 

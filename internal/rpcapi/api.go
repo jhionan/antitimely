@@ -131,6 +131,9 @@ type DeviceHours struct {
 	// after the previous invoice was created and so is not on any invoice.
 	LateSeconds int64
 	Stale       bool // did not acknowledge the sync request
+	// Retired marks a revoked device: its already-uploaded hours stay in the
+	// union and it is never stale.
+	Retired bool
 }
 
 type InvoiceGenerateReply struct {
@@ -155,6 +158,12 @@ type InvoiceGenerateReply struct {
 
 	Devices         []DeviceHours // other devices that fed the union; empty without sync
 	StaleOverridden bool          // billed although a device was stale or the sync server unreachable
+	// StaleNotes says what is missing when StaleOverridden is set (a stale
+	// device, an unreachable server); the CLI prints each as a WARNING.
+	StaleNotes []string
+	// SyncNotes are complete "WARNING: ..." / "NOTE: ..." lines about the other
+	// devices' data (a company name that does not exist here, untagged time).
+	SyncNotes []string
 }
 
 // LocalDeviceKey is the DayHours.ByDevice key for the machine that served the
@@ -185,6 +194,8 @@ type CompanyHoursReply struct {
 	Days            []DayHours
 	Devices         []DeviceHours
 	StaleOverridden bool
+	StaleNotes      []string // see InvoiceGenerateReply.StaleNotes
+	SyncNotes       []string // see InvoiceGenerateReply.SyncNotes
 }
 
 type InvoiceAdvanceArgs struct {

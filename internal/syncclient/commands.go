@@ -28,6 +28,17 @@ type DeviceActivity struct {
 	Inputs          []int64
 	UntaggedSeconds int64
 	LateSeconds     int64
+	// Retired marks a revoked device: what it uploaded still counts.
+	Retired bool
+	// OtherCompanies is the device's time in the window under every other
+	// company name, largest first.
+	OtherCompanies []CompanySeconds
+}
+
+// CompanySeconds is time attributed to one company name.
+type CompanySeconds struct {
+	Company string
+	Seconds int64
 }
 
 // LateQuery asks for the seconds before BeforeUnix whose hours changed on the
@@ -38,7 +49,7 @@ type LateQuery struct{ BeforeUnix, ChangedAfterUnix int64 }
 type Peer interface {
 	Status(ctx context.Context) (Status, error)
 	RequestSync(ctx context.Context, wait time.Duration) ([]DeviceStatus, error)
-	Activity(ctx context.Context, company string, from, to int64, late LateQuery) ([]DeviceActivity, error)
+	Activity(ctx context.Context, company string, from, to, inputFrom int64, late LateQuery) ([]DeviceActivity, error)
 }
 
 var _ Peer = (*Worker)(nil)
@@ -76,8 +87,9 @@ func (w *Worker) RequestSync(ctx context.Context, wait time.Duration) ([]DeviceS
 }
 
 // Activity returns what the account's other devices uploaded for company
-// within [from, to).
-func (w *Worker) Activity(ctx context.Context, company string, from, to int64, late LateQuery) ([]DeviceActivity, error) {
+// within [from, to). Human inputs are returned from inputFrom (0 = from) so a
+// caller can look further back for them without widening the time window.
+func (w *Worker) Activity(ctx context.Context, company string, from, to, inputFrom int64, late LateQuery) ([]DeviceActivity, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, defaultActivityBudget)
@@ -87,6 +99,7 @@ func (w *Worker) Activity(ctx context.Context, company string, from, to int64, l
 		Company:              company,
 		StartUnix:            from,
 		EndUnix:              to,
+		InputStartUnix:       inputFrom,
 		ExcludeDeviceId:      w.device,
 		LateBeforeUnix:       late.BeforeUnix,
 		LateChangedAfterUnix: late.ChangedAfterUnix,
@@ -102,6 +115,10 @@ func (w *Worker) Activity(ctx context.Context, company string, from, to int64, l
 			Inputs:          d.InputTsUnix,
 			UntaggedSeconds: d.UntaggedSeconds,
 			LateSeconds:     d.LateSeconds,
+			Retired:         d.Retired,
+		}
+		for _, c := range d.OtherCompanies {
+			a.OtherCompanies = append(a.OtherCompanies, CompanySeconds{Company: c.Company, Seconds: c.Seconds})
 		}
 		for _, s := range d.Spans {
 			a.Spans = append(a.Spans, activity.Span{Start: s.StartUnix, End: s.EndUnix})

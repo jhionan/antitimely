@@ -32,6 +32,7 @@ type fakePeer struct {
 	gotCompany   string
 	gotFrom      int64
 	gotTo        int64
+	gotInputFrom int64
 	gotLate      syncclient.LateQuery
 	actCalls     int
 	syncDeadline time.Time
@@ -62,11 +63,11 @@ func (f *fakePeer) RequestSync(ctx context.Context, wait time.Duration) ([]syncc
 	return f.statuses, f.syncErr
 }
 
-func (f *fakePeer) Activity(_ context.Context, company string, from, to int64, late syncclient.LateQuery) ([]syncclient.DeviceActivity, error) {
+func (f *fakePeer) Activity(_ context.Context, company string, from, to, inputFrom int64, late syncclient.LateQuery) ([]syncclient.DeviceActivity, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.actCalls++
-	f.gotCompany, f.gotFrom, f.gotTo, f.gotLate = company, from, to, late
+	f.gotCompany, f.gotFrom, f.gotTo, f.gotInputFrom, f.gotLate = company, from, to, inputFrom, late
 	return f.acts, f.actErr
 }
 
@@ -285,8 +286,8 @@ func TestInvoiceUnionsOtherDevice(t *testing.T) {
 	if reply.StaleOverridden {
 		t.Error("StaleOverridden set for a fully synced device")
 	}
-	if peer.gotCompany != "BClouder" || peer.gotTo != t0+1000 || peer.gotFrom != t0-overnightInputLookbackSec {
-		t.Errorf("Activity asked for %q [%d,%d), want BClouder [%d,%d)", peer.gotCompany, peer.gotFrom, peer.gotTo, t0-overnightInputLookbackSec, t0+1000)
+	if peer.gotCompany != "BClouder" || peer.gotTo != t0+1000 || peer.gotFrom != t0 || peer.gotInputFrom != t0-overnightInputLookbackSec {
+		t.Errorf("Activity asked for %q [%d,%d) inputs from %d, want BClouder [%d,%d) inputs from %d", peer.gotCompany, peer.gotFrom, peer.gotTo, peer.gotInputFrom, t0, t0+1000, t0-overnightInputLookbackSec)
 	}
 	if peer.gotWait != syncWait {
 		t.Errorf("RequestSync wait = %v, want %v", peer.gotWait, syncWait)

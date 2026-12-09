@@ -67,5 +67,7 @@ func (s *AntitimelyService) CompanyHours(args rpcapi.CompanyHoursArgs, reply *rp
 	reply.LocalSeconds = int64(len(billed.Local)) * int64(tickSec)
 	reply.Devices = billed.Devices
 	reply.StaleOverridden = len(billed.StaleNames) > 0
+	reply.StaleNotes = billed.StaleNotes
+	reply.SyncNotes = billed.SyncNotes
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -614,6 +615,122 @@ func TestFlushSendsUntaggedAndResolvedInputs(t *testing.T) {
 	}
 	if got := inputs(); got != "BClouder:-86400,BClouder:50,Other:52" {
 		t.Fatalf("inputs %q", got)
+	}
+}
+
+// An input that resolves to no company at the first flush (the user enabled
+// sync before creating rules) advances the watermark; resetting it re-evaluates
+// every input once a rule exists, and the server keeps one row per input.
+func TestResetInputsResendsUnresolvedInputs(t *testing.T) {
+	e := newSyncEnv(t)
+	e.configure()
+	known := false
+	e.worker.SetInputCompany(func(cwd, _ string) string {
+		if known && cwd == "/bclouder" {
+			return "BClouder"
+		}
+		return ""
+	})
+	e.exec(`INSERT INTO human_inputs VALUES (?, 's1', '/bclouder'), (?, 's2', '/bclouder')`, hour0+50, hour0+60)
+	if n := e.flush(); n != 0 {
+		t.Fatalf("sent %d before any rule exists, want 0", n)
+	}
+	var maxRowID int64
+	e.db.QueryRowContext(e.ctx, `SELECT max(rowid) FROM human_inputs`).Scan(&maxRowID)
+	if _, w, _ := e.progress(); w != maxRowID {
+		t.Fatalf("input watermark %d, want %d", w, maxRowID)
+	}
+	known = true
+	if n := e.flush(); n != 0 {
+		t.Fatalf("resent %d without a reset", n)
+	}
+	if err := e.worker.ResetInputs(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, w, _ := e.progress(); w != 0 {
+		t.Fatalf("input watermark %d after reset, want 0", w)
+	}
+	if n := e.flush(); n != 2 {
+		t.Fatalf("sent %d after reset, want the 2 inputs", n)
+	}
+	count := func() int {
+		var n int
+		e.remote.QueryRowContext(e.ctx, `SELECT count(*) FROM activity_inputs WHERE device_id = ?`, e.device).Scan(&n)
+		return n
+	}
+	if got := count(); got != 2 {
+		t.Fatalf("server inputs %d, want 2", got)
+	}
+	// Resetting again re-sends the same inputs; the server stays deduplicated.
+	if err := e.worker.ResetInputs(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.flush(); n != 2 {
+		t.Fatalf("second reset sent %d, want 2", n)
+	}
+	if got := count(); got != 2 {
+		t.Fatalf("server inputs %d after re-send, want 2 (deduplicated)", got)
+	}
+}
+
+func TestCompanyRenameResetsInputWatermark(t *testing.T) {
+	e := newSyncEnv(t)
+	e.configure()
+	e.worker.SetInputCompany(func(string, string) string { return "" })
+	e.exec(`INSERT INTO human_inputs VALUES (?, 's1', '/x')`, hour0+50)
+	e.flush()
+	if _, w, _ := e.progress(); w == 0 {
+		t.Fatal("input watermark did not advance")
+	}
+	e.exec(`UPDATE companies SET name = name, currency = 'EUR' WHERE id = 1`)
+	if _, w, _ := e.progress(); w == 0 {
+		t.Fatal("a no-op company update reset the input watermark")
+	}
+	e.exec(`UPDATE companies SET name = 'BClouder Ltd' WHERE id = 1`)
+	if _, w, _ := e.progress(); w != 0 {
+		t.Fatalf("input watermark %d after rename, want 0", w)
+	}
+}
+
+// The matcher is built once per claim, not once per input.
+func TestInputResolverBuiltOncePerClaim(t *testing.T) {
+	e := newSyncEnv(t)
+	e.configure()
+	builds := 0
+	e.worker.SetInputResolver(func() (func(cwd, sessionID string) string, error) {
+		builds++
+		return func(string, string) string { return "BClouder" }, nil
+	})
+	e.exec(`INSERT INTO human_inputs VALUES (?, 's1', '/a'), (?, 's2', '/b'), (?, 's3', '/c')`, hour0+50, hour0+51, hour0+52)
+	if n := e.flush(); n != 3 {
+		t.Fatalf("sent %d, want 3", n)
+	}
+	if builds != 1 {
+		t.Fatalf("resolver built %d times for one claim of 3 inputs, want 1", builds)
+	}
+}
+
+// A resolver that cannot be built leaves the inputs waiting instead of dropping them.
+func TestInputResolverFailureKeepsInputsWaiting(t *testing.T) {
+	e := newSyncEnv(t)
+	e.configure()
+	fail := true
+	e.worker.SetInputResolver(func() (func(cwd, sessionID string) string, error) {
+		if fail {
+			return nil, errors.New("database busy")
+		}
+		return func(string, string) string { return "BClouder" }, nil
+	})
+	e.exec(`INSERT INTO human_inputs VALUES (?, 's1', '/a')`, hour0+50)
+	if n := e.flush(); n != 0 {
+		t.Fatalf("sent %d with a failing resolver", n)
+	}
+	if _, w, _ := e.progress(); w != 0 {
+		t.Fatalf("input watermark %d, want 0", w)
+	}
+	fail = false
+	if n := e.flush(); n != 1 {
+		t.Fatalf("sent %d after recovery, want 1", n)
 	}
 }
 

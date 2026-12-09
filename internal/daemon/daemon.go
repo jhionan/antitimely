@@ -294,7 +294,7 @@ func Run(cfg Config, schemaSQL string) error {
 	// non-nil interface would pass the Peer == nil check and then panic.
 	if syncWorker != nil {
 		svc.Peer = syncWorker
-		syncWorker.SetInputCompany(svc.companyForInput)
+		syncWorker.SetInputResolver(svc.inputResolver)
 	}
 	if err := svc.ReloadCache(); err != nil {
 		return fmt.Errorf("initial cache load: %w", err)

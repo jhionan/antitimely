@@ -221,3 +221,20 @@ func TestDefaultConfigYAMLDocumentsBillingZoneAndSyncInterval(t *testing.T) {
 		t.Fatalf("the shipped example must apply cleanly: %v", err)
 	}
 }
+
+// A bad billing_zone or sync_interval used to return before the later fields
+// were applied, silently reverting them to their defaults.
+func TestApplyToKeepsApplyingAfterABadSyncOrZoneValue(t *testing.T) {
+	cfg := Config{BillingZone: "Europe/Madrid", IntervalSeconds: 5}
+	err := FileConfig{BillingZone: "Mars/Olympus", SyncInterval: "soon", Interval: "7s", IdleThreshold: "90s",
+		AgentCPUThreshold: 12, DBPath: "/tmp/x.sqlite"}.ApplyTo(&cfg)
+	if err == nil || !strings.Contains(err.Error(), "billing_zone") || !strings.Contains(err.Error(), "sync_interval") {
+		t.Fatalf("err = %v, want both bad values reported", err)
+	}
+	if cfg.IntervalSeconds != 7 || cfg.IdleThresholdSec != 90 || cfg.AgentCPUThresh != 12 || cfg.DBPath != "/tmp/x.sqlite" {
+		t.Errorf("later fields not applied: interval=%d idle=%d cpu=%v db=%q", cfg.IntervalSeconds, cfg.IdleThresholdSec, cfg.AgentCPUThresh, cfg.DBPath)
+	}
+	if cfg.BillingZone != "Europe/Madrid" {
+		t.Errorf("a rejected zone changed the config to %q", cfg.BillingZone)
+	}
+}

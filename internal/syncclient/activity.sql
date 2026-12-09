@@ -85,6 +85,9 @@ END;
 CREATE TRIGGER sync_company_renamed AFTER UPDATE OF name ON companies
 WHEN NEW.name <> OLD.name
 BEGIN
+    -- Human inputs are keyed by company name too, and the server keeps the old
+    -- name's rows: send every input again under the new one.
+    UPDATE sync_progress SET input_rowid_watermark = 0;
     INSERT OR IGNORE INTO sync_dirty_hours
     SELECT DISTINCT t.ts - t.ts % 3600 FROM ticks t JOIN projects p ON p.id = t.project_id
     WHERE p.company_id = NEW.id

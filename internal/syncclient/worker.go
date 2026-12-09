@@ -57,7 +57,7 @@ type Worker struct {
 	flushMu    sync.Mutex // serializes Flush callers
 	mu         sync.Mutex // guards status and resolver
 	status     Status
-	resolver   func(cwd, sessionID string) string
+	resolver   func() (func(cwd, sessionID string) string, error)
 }
 
 type Status struct {

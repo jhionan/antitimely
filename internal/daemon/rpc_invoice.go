@@ -458,6 +458,8 @@ func (s *AntitimelyService) InvoiceGenerate(args rpcapi.InvoiceGenerateArgs, rep
 	reply.AutoDiscountSeconds = autoTicks * int64(s.TickIntervalSeconds)
 	reply.Devices = billed.Devices
 	reply.StaleOverridden = len(billed.StaleNames) > 0
+	reply.StaleNotes = billed.StaleNotes
+	reply.SyncNotes = billed.SyncNotes
 	return nil
 }
 
@@ -750,17 +752,29 @@ func (m *inputMatcher) company(cwd, sessionID string) (int64, string) {
 	return id, m.names[id]
 }
 
-// companyForInput names the company a human input belongs to, or "". The sync
-// worker uses it to label the inputs it uploads.
+// companyForInput names the company a human input belongs to, or "".
 func (s *AntitimelyService) companyForInput(cwd, sessionID string) string {
+	resolve, err := s.inputResolver()
+	if err != nil {
+		return ""
+	}
+	return resolve(cwd, sessionID)
+}
+
+// inputResolver snapshots the rules once and returns a function that names the
+// company of any number of inputs, so a batch costs one query instead of one
+// per input.
+func (s *AntitimelyService) inputResolver() (func(cwd, sessionID string) string, error) {
 	ctx, cancel := handlerCtx()
 	defer cancel()
 	m, err := s.newInputMatcher(ctx)
 	if err != nil {
-		return ""
+		return nil, err
 	}
-	_, name := m.company(cwd, sessionID)
-	return name
+	return func(cwd, sessionID string) string {
+		_, name := m.company(cwd, sessionID)
+		return name
+	}, nil
 }
 
 // companyParentFolder returns the company whose tracked folders are the only

@@ -23,6 +23,10 @@ const (
 	// unreachableLabel names the "device" in the stale list when the sync
 	// server could not be asked at all.
 	unreachableLabel = "sync server unreachable"
+	// allMissing finishes every note about an unreachable server.
+	allMissing = "ALL hours of other devices are missing from this result"
+	// untaggedNoteSeconds is the untagged time on another device that is worth a note.
+	untaggedNoteSeconds = 900
 )
 
 // syncWait is how long invoice generation waits for the other devices to
@@ -35,6 +39,11 @@ type companyTime struct {
 	RemoteInputs []int64 // human inputs of the other devices, window widened by the overnight lookback
 	Devices      []rpcapi.DeviceHours
 	StaleNames   []string // devices (or the server) that could not be brought up to date
+	// StaleNotes explains, in words, what the stale names mean for the result.
+	StaleNotes []string
+	// SyncNotes are ready-to-print "WARNING: ..." / "NOTE: ..." lines about
+	// what the other devices uploaded (unknown company names, untagged time).
+	SyncNotes []string
 
 	// Local is this machine's own ticks in the window (read-only reports split
 	// them per day); DeviceSpans holds each Devices entry's own clipped,
@@ -56,7 +65,17 @@ func (s *AntitimelyService) gatherCompanyTime(ctx context.Context, companyID int
 		return companyTime{}, err
 	}
 	if s.Peer == nil {
-		return companyTime{Ticks: local, Local: local}, nil
+		if s.SyncError == nil { // sync is not configured
+			return companyTime{Ticks: local, Local: local}, nil
+		}
+		// Sync is configured but failed to start: the other devices' hours
+		// are as unknown as with an unreachable server.
+		if !allowStale {
+			return companyTime{}, fmt.Errorf("%s (sync failed to start: %v): other devices' hours cannot be included; "+
+				"pass --allow-stale-device to bill this machine's time only", unreachableLabel, s.SyncError)
+		}
+		return companyTime{Ticks: local, Local: local, StaleNames: []string{unreachableLabel},
+			StaleNotes: []string{fmt.Sprintf("%s (sync failed to start: %v); %s", unreachableLabel, s.SyncError, allMissing)}}, nil
 	}
 
 	var out companyTime
@@ -66,6 +85,7 @@ func (s *AntitimelyService) gatherCompanyTime(ctx context.Context, companyID int
 		for _, d := range statuses {
 			if !d.Acked {
 				out.StaleNames = append(out.StaleNames, s.describeStale(d))
+				out.StaleNotes = append(out.StaleNotes, s.describeStale(d)+" did not sync in time; its latest hours may be missing")
 			}
 		}
 		if len(out.StaleNames) > 0 && !allowStale {
@@ -75,7 +95,7 @@ func (s *AntitimelyService) gatherCompanyTime(ctx context.Context, companyID int
 		if err != nil {
 			return companyTime{}, err
 		}
-		acts, syncErr = s.Peer.Activity(ctx, companyName, from-overnightInputLookbackSec, to, late)
+		acts, syncErr = s.Peer.Activity(ctx, companyName, from, to, from-overnightInputLookbackSec, late)
 	}
 	if syncErr != nil {
 		// Without the server's answer nothing is known about the other
@@ -95,7 +115,7 @@ func (s *AntitimelyService) gatherCompanyTime(ctx context.Context, companyID int
 			return companyTime{}, errors.New(msg + "; pass --allow-stale-device to bill this machine's time only")
 		}
 		return companyTime{Ticks: local, Local: local, Devices: out.Devices, DeviceSpans: make([][]activity.Span, len(out.Devices)),
-			StaleNames: append(known, stale...)}, nil
+			StaleNames: append(known, stale...), StaleNotes: []string{unreachableLabel + "; " + allMissing}}, nil
 	}
 
 	tickSec := s.TickIntervalSeconds
@@ -118,6 +138,9 @@ func (s *AntitimelyService) gatherCompanyTime(ctx context.Context, companyID int
 	addDevice := func(id, name string, stale bool) {
 		a := byID[id]
 		delete(byID, id)
+		if a.Retired { // a revoked device is never waited for
+			stale = false
+		}
 		if name == "" {
 			name = a.Name
 		}
@@ -128,6 +151,7 @@ func (s *AntitimelyService) gatherCompanyTime(ctx context.Context, companyID int
 			UntaggedSeconds: a.UntaggedSeconds,
 			LateSeconds:     a.LateSeconds,
 			Stale:           stale,
+			Retired:         a.Retired,
 		})
 		out.DeviceSpans = append(out.DeviceSpans, own)
 	}
@@ -140,12 +164,53 @@ func (s *AntitimelyService) gatherCompanyTime(ctx context.Context, companyID int
 		}
 	}
 
+	notes, err := s.syncNotes(ctx, acts)
+	if err != nil {
+		return companyTime{}, err
+	}
+	out.SyncNotes = notes
+
 	for _, ts := range activity.GridTicks(activity.Union(sets...), tickSec) {
 		if ts < to { // a rounded-up final tick can land past the window
 			out.Ticks = append(out.Ticks, ts)
 		}
 	}
 	return out, nil
+}
+
+// syncNotes reports what the other devices uploaded that this machine cannot
+// attribute: seconds under a company name that does not exist here (a
+// capitalisation slip silently shortens the invoice) and a sizeable amount of
+// time that never received a company.
+func (s *AntitimelyService) syncNotes(ctx context.Context, acts []syncclient.DeviceActivity) ([]string, error) {
+	var notes []string
+	var known map[string]bool
+	for _, a := range acts {
+		name := a.Name
+		if name == "" {
+			name = a.DeviceID
+		}
+		for _, o := range a.OtherCompanies {
+			if known == nil {
+				companies, err := s.Q.ListCompanies(ctx)
+				if err != nil {
+					return nil, err
+				}
+				known = map[string]bool{}
+				for _, c := range companies {
+					known[c.Name] = true
+				}
+			}
+			if !known[o.Company] {
+				notes = append(notes, fmt.Sprintf("WARNING: %s uploaded %.2f h under company %q, which does not exist on this machine (names are case-sensitive)",
+					name, float64(o.Seconds)/3600, o.Company))
+			}
+		}
+		if a.UntaggedSeconds >= untaggedNoteSeconds {
+			notes = append(notes, fmt.Sprintf("NOTE: %s has %.2f h untagged time in this period", name, float64(a.UntaggedSeconds)/3600))
+		}
+	}
+	return notes, nil
 }
 
 // lateQuery asks for synced time before the window that changed after the

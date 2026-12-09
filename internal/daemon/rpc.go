@@ -2,11 +2,14 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/rian/antitimely/internal/domain"
@@ -25,8 +28,11 @@ type AntitimelyService struct {
 	// Peer answers invoice-time questions about the other devices. nil means
 	// sync is off; assign it only from a non-nil worker (a nil *Worker in the
 	// interface would not compare equal to nil).
-	Peer                syncclient.Peer
-	SyncError           error
+	Peer      syncclient.Peer
+	SyncError error
+
+	inputRulesMu        sync.Mutex
+	inputRulesSum       [32]byte // fingerprint of what maps inputs to companies at the last reload
 	DB                  *sql.DB
 	Q                   *store.Queries
 	Cache               *Cache
@@ -441,7 +447,47 @@ func (s *AntitimelyService) ReloadCache() error {
 		snap.BoundSpaceIDs[*r.MatchSpaceID] = true
 	}
 	s.Cache.StorePreservingRuntime(snap)
+	s.noteInputRulesChange(ctx, snap.Rules)
 	return nil
+}
+
+// noteInputRulesChange makes the sync worker re-evaluate every human input
+// when the rules or the project-to-company mapping that attribute inputs to
+// companies changed since the last reload. An input that resolved to no
+// company earlier (sync enabled before the rules existed) would otherwise
+// never be uploaded. The first reload only records a baseline.
+func (s *AntitimelyService) noteInputRulesChange(ctx context.Context, rules []domain.RuleSpec) {
+	if s.SyncWorker == nil {
+		return
+	}
+	projects, err := s.Q.ListProjectsWithCompany(ctx)
+	if err != nil {
+		return
+	}
+	body, err := json.Marshal(struct {
+		Rules    []domain.RuleSpec
+		Projects any
+	}{rules, projects})
+	if err != nil {
+		return
+	}
+	sum := sha256.Sum256(body)
+	s.inputRulesMu.Lock()
+	changed := s.inputRulesSum != ([32]byte{}) && s.inputRulesSum != sum
+	s.inputRulesSum = sum
+	s.inputRulesMu.Unlock()
+	if !changed {
+		return
+	}
+	// ResetInputs waits for a flush in progress, which can take a while on a
+	// bad network; the RPC handler that changed the rules must not.
+	go func() {
+		rctx, rcancel := context.WithTimeout(context.Background(), time.Minute)
+		defer rcancel()
+		if err := s.SyncWorker.ResetInputs(rctx); err != nil {
+			log.Printf("sync: could not re-evaluate human inputs after a rules change: %v", err)
+		}
+	}()
 }
 
 var errBadKind = errors.New("kind must be 'bundle' or 'binary'")
