@@ -370,12 +370,19 @@ func TestCompanyActivityExcludesCallerAndRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 	res = e.mustActivity(e.a, req)
-	if len(res.Devices) != 1 || res.Devices[0].DeviceId != e.b.DeviceId {
-		t.Fatalf("devices after revoke = %v, want b only", res.Devices)
+	if len(res.Devices) != 2 || deviceByID(res, e.a.DeviceId) != nil {
+		t.Fatalf("devices after revoke = %v, want b and the retired c", res.Devices)
+	}
+	if d := deviceByID(res, e.b.DeviceId); d == nil || d.Retired {
+		t.Fatalf("device b = %v, want not retired", d)
+	}
+	// A revoked device's already-uploaded hours stay in the union, flagged.
+	if d := deviceByID(res, c.DeviceId); d == nil || !d.Retired || len(d.Spans) != 1 || d.Spans[0].StartUnix != h+200 || d.Spans[0].EndUnix != h+260 {
+		t.Fatalf("retired device c = %v, want its span [%d,%d) flagged retired", d, h+200, h+260)
 	}
 	// A device with no data in the window is still listed, with no spans.
 	empty := e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h + 7200, EndUnix: h + 10800, ExcludeDeviceId: e.a.DeviceId})
-	if len(empty.Devices) != 1 || len(empty.Devices[0].Spans) != 0 {
+	if len(empty.Devices) != 2 || len(empty.Devices[0].Spans) != 0 || len(empty.Devices[1].Spans) != 0 {
 		t.Fatalf("empty window = %v", empty.Devices)
 	}
 	// A revoked caller is rejected.
@@ -467,20 +474,126 @@ func TestCompanyActivityLateSeconds(t *testing.T) {
 		res := e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h, EndUnix: h + 7200, LateBeforeUnix: before, LateChangedAfterUnix: changedAfter})
 		return deviceByID(res, e.b.DeviceId).LateSeconds
 	}
-	if got := late(h+3750, 1500); got != 100 {
-		t.Fatalf("changed hour late = %d, want 100 (only the span starting before the cutoff)", got)
+	// Only hours that end at or before the cutoff count.
+	if got := late(h+3600, 500); got != 60 {
+		t.Fatalf("wholly earlier hour = %d, want 60", got)
 	}
-	if got := late(h+10000, 1500); got != 200 {
-		t.Fatalf("both spans of the changed hour = %d, want 200", got)
+	if got := late(h+3600, 1000); got != 0 {
+		t.Fatalf("changed_unix equal to the invoice time = %d, want 0", got)
 	}
-	if got := late(h+10000, 500); got != 260 {
-		t.Fatalf("both hours = %d, want 260", got)
+	if got := late(h+3750, 500); got != 60 {
+		t.Fatalf("hour straddling the cutoff must be excluded = %d, want 60", got)
 	}
-	if got := late(h+10000, 2000); got != 0 {
+	if got := late(h+7200, 500); got != 260 {
+		t.Fatalf("both hours wholly before the cutoff = %d, want 260", got)
+	}
+	if got := late(h+7200, 2000); got != 0 {
 		t.Fatalf("changed_unix equal to cutoff = %d, want 0", got)
 	}
 	if got := late(0, 500); got != 0 {
 		t.Fatalf("zero LateBeforeUnix = %d, want 0", got)
+	}
+}
+
+// The other Mac keeps working after the invoice cutoff in the same UTC hour:
+// the boundary hour is re-pushed, but its pre-cutoff time is not late.
+func TestCompanyActivityLateIgnoresBoundaryHour(t *testing.T) {
+	e := newActivityEnv(t)
+	h := testHour
+	e.now = 1000
+	e.push(e.b, &v1.PushActivityRequest{Hours: []*v1.HourActivity{hourOf(1, h, spans("Rumo", h, h+1200))}})
+	e.now = 2000 // the invoice is cut 20 minutes into the hour
+	e.now = 3000
+	e.push(e.b, &v1.PushActivityRequest{Hours: []*v1.HourActivity{hourOf(2, h, spans("Rumo", h, h+3000))}})
+	res := e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h, EndUnix: h + 3600,
+		LateBeforeUnix: h + 1200, LateChangedAfterUnix: 2000})
+	if got := deviceByID(res, e.b.DeviceId).LateSeconds; got != 0 {
+		t.Fatalf("boundary hour late = %d, want 0", got)
+	}
+	// A wholly earlier hour that changed after the invoice does count.
+	e.now = 3500
+	e.push(e.b, &v1.PushActivityRequest{Hours: []*v1.HourActivity{hourOf(1, h-3600, spans("Rumo", h-3600, h-3000))}})
+	res = e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h - 7200, EndUnix: h + 3600,
+		LateBeforeUnix: h + 1200, LateChangedAfterUnix: 2000})
+	if got := deviceByID(res, e.b.DeviceId).LateSeconds; got != 600 {
+		t.Fatalf("earlier changed hour late = %d, want 600", got)
+	}
+}
+
+func TestCompanyActivityOtherCompanies(t *testing.T) {
+	e := newActivityEnv(t)
+	h := testHour
+	e.push(e.b, &v1.PushActivityRequest{Hours: []*v1.HourActivity{
+		hourOf(1, h, spans("Rumo", h, h+60), spans("Bclouder", h+100, h+700, h+800, h+900), spans("VCNA", h+1000, h+1100)),
+		hourOf(1, h+3600, spans("Bclouder", h+3600, h+3700), spans("Outside", h+7100, h+7200)),
+	}})
+	res := e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h + 50, EndUnix: h + 7000})
+	b := deviceByID(res, e.b.DeviceId)
+	want := []*v1.CompanySeconds{{Company: "Bclouder", Seconds: 800}, {Company: "VCNA", Seconds: 100}}
+	if len(b.OtherCompanies) != len(want) {
+		t.Fatalf("other companies = %v, want %v", b.OtherCompanies, want)
+	}
+	for i, w := range want {
+		if b.OtherCompanies[i].Company != w.Company || b.OtherCompanies[i].Seconds != w.Seconds {
+			t.Fatalf("other companies = %v, want %v", b.OtherCompanies, want)
+		}
+	}
+	// Clipped to the window and ties broken by name.
+	res = e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "VCNA", StartUnix: h + 150, EndUnix: h + 160})
+	b = deviceByID(res, e.b.DeviceId)
+	if len(b.OtherCompanies) != 1 || b.OtherCompanies[0].Company != "Bclouder" || b.OtherCompanies[0].Seconds != 10 {
+		t.Fatalf("clipped other companies = %v", b.OtherCompanies)
+	}
+}
+
+func TestCompanyActivityOtherCompaniesCapsAtFifty(t *testing.T) {
+	e := newActivityEnv(t)
+	h := testHour
+	var cs []*v1.CompanySpans
+	for i := range 60 {
+		name := "C" + string(rune('A'+i/26)) + string(rune('a'+i%26))
+		cs = append(cs, spans(name, h+int64(i)*10, h+int64(i)*10+int64(i)+1))
+	}
+	e.push(e.b, &v1.PushActivityRequest{Hours: []*v1.HourActivity{hourOf(1, h, cs...)}})
+	res := e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h, EndUnix: h + 3600})
+	b := deviceByID(res, e.b.DeviceId)
+	if len(b.OtherCompanies) != 50 || b.OtherCompanies[0].Seconds != 60 || b.OtherCompanies[49].Seconds != 11 {
+		t.Fatalf("other companies = %d entries, first %v, last %v", len(b.OtherCompanies), b.OtherCompanies[0], b.OtherCompanies[len(b.OtherCompanies)-1])
+	}
+}
+
+func TestCompanyActivityInputStart(t *testing.T) {
+	e := newActivityEnv(t)
+	h := testHour
+	e.push(e.b, &v1.PushActivityRequest{
+		Hours:  []*v1.HourActivity{{HourStartUnix: h - 3600, Revision: 1, UntaggedSeconds: 50, Companies: []*v1.CompanySpans{spans("Rumo", h-100, h-50)}}, {HourStartUnix: h, Revision: 1, UntaggedSeconds: 7, Companies: []*v1.CompanySpans{spans("Rumo", h+10, h+20)}}},
+		Inputs: []*v1.HumanInput{{Company: "Rumo", TsUnix: h - 500}, {Company: "Rumo", TsUnix: h + 5}},
+	})
+	res := e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h, EndUnix: h + 3600, InputStartUnix: h - 3600})
+	b := deviceByID(res, e.b.DeviceId)
+	if len(b.InputTsUnix) != 2 || b.InputTsUnix[0] != h-500 || b.InputTsUnix[1] != h+5 {
+		t.Fatalf("inputs = %v, want the widened input window", b.InputTsUnix)
+	}
+	// Spans and untagged still use [start, end).
+	if got := spanPairs(b); len(got) != 2 || got[0] != h+10 || got[1] != h+20 {
+		t.Fatalf("spans = %v", got)
+	}
+	if b.UntaggedSeconds != 7 {
+		t.Fatalf("untagged = %d, want 7", b.UntaggedSeconds)
+	}
+	res = e.mustActivity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h, EndUnix: h + 3600})
+	if b := deviceByID(res, e.b.DeviceId); len(b.InputTsUnix) != 1 || b.InputTsUnix[0] != h+5 {
+		t.Fatalf("inputs without input_start = %v", b.InputTsUnix)
+	}
+	// A 366-day window is allowed with a one-day input lookback.
+	day := int64(86400)
+	if _, err := e.activity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: 100 + day, EndUnix: 100 + day + 366*day, InputStartUnix: 100}); err != nil {
+		t.Fatalf("366 day window with lookback rejected: %v", err)
+	}
+	for name, in := range map[string]int64{"after start": h + 1, "negative": -5, "lookback too wide": h - 367*day} {
+		if _, err := e.activity(e.a, &v1.CompanyActivityRequest{Company: "Rumo", StartUnix: h, EndUnix: h + 3600, InputStartUnix: in}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("%s: code = %v", name, connect.CodeOf(err))
+		}
 	}
 }
 

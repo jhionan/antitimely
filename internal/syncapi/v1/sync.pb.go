@@ -73,7 +73,7 @@ func (x ClickUpSubmission_State) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ClickUpSubmission_State.Descriptor instead.
 func (ClickUpSubmission_State) EnumDescriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{52, 0}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{53, 0}
 }
 
 type HealthRequest struct {
@@ -1397,8 +1397,10 @@ type CompanyActivityRequest struct {
 	ExcludeDeviceId      string                 `protobuf:"bytes,4,opt,name=exclude_device_id,json=excludeDeviceId,proto3" json:"exclude_device_id,omitempty"`
 	LateBeforeUnix       int64                  `protobuf:"varint,5,opt,name=late_before_unix,json=lateBeforeUnix,proto3" json:"late_before_unix,omitempty"`
 	LateChangedAfterUnix int64                  `protobuf:"varint,6,opt,name=late_changed_after_unix,json=lateChangedAfterUnix,proto3" json:"late_changed_after_unix,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Start of the window for the human-input query only (0 = start_unix).
+	InputStartUnix int64 `protobuf:"varint,7,opt,name=input_start_unix,json=inputStartUnix,proto3" json:"input_start_unix,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CompanyActivityRequest) Reset() {
@@ -1473,6 +1475,13 @@ func (x *CompanyActivityRequest) GetLateChangedAfterUnix() int64 {
 	return 0
 }
 
+func (x *CompanyActivityRequest) GetInputStartUnix() int64 {
+	if x != nil {
+		return x.InputStartUnix
+	}
+	return 0
+}
+
 type DeviceActivity struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	DeviceId        string                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
@@ -1481,8 +1490,11 @@ type DeviceActivity struct {
 	InputTsUnix     []int64                `protobuf:"varint,4,rep,packed,name=input_ts_unix,json=inputTsUnix,proto3" json:"input_ts_unix,omitempty"`
 	UntaggedSeconds int64                  `protobuf:"varint,5,opt,name=untagged_seconds,json=untaggedSeconds,proto3" json:"untagged_seconds,omitempty"`
 	LateSeconds     int64                  `protobuf:"varint,6,opt,name=late_seconds,json=lateSeconds,proto3" json:"late_seconds,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// True for a revoked device whose already-uploaded hours stay in the union.
+	Retired        bool              `protobuf:"varint,7,opt,name=retired,proto3" json:"retired,omitempty"`
+	OtherCompanies []*CompanySeconds `protobuf:"bytes,8,rep,name=other_companies,json=otherCompanies,proto3" json:"other_companies,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *DeviceActivity) Reset() {
@@ -1557,6 +1569,72 @@ func (x *DeviceActivity) GetLateSeconds() int64 {
 	return 0
 }
 
+func (x *DeviceActivity) GetRetired() bool {
+	if x != nil {
+		return x.Retired
+	}
+	return false
+}
+
+func (x *DeviceActivity) GetOtherCompanies() []*CompanySeconds {
+	if x != nil {
+		return x.OtherCompanies
+	}
+	return nil
+}
+
+type CompanySeconds struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Company       string                 `protobuf:"bytes,1,opt,name=company,proto3" json:"company,omitempty"`
+	Seconds       int64                  `protobuf:"varint,2,opt,name=seconds,proto3" json:"seconds,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompanySeconds) Reset() {
+	*x = CompanySeconds{}
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompanySeconds) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompanySeconds) ProtoMessage() {}
+
+func (x *CompanySeconds) ProtoReflect() protoreflect.Message {
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompanySeconds.ProtoReflect.Descriptor instead.
+func (*CompanySeconds) Descriptor() ([]byte, []int) {
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *CompanySeconds) GetCompany() string {
+	if x != nil {
+		return x.Company
+	}
+	return ""
+}
+
+func (x *CompanySeconds) GetSeconds() int64 {
+	if x != nil {
+		return x.Seconds
+	}
+	return 0
+}
+
 type CompanyActivityResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Devices       []*DeviceActivity      `protobuf:"bytes,1,rep,name=devices,proto3" json:"devices,omitempty"`
@@ -1566,7 +1644,7 @@ type CompanyActivityResponse struct {
 
 func (x *CompanyActivityResponse) Reset() {
 	*x = CompanyActivityResponse{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[28]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1578,7 +1656,7 @@ func (x *CompanyActivityResponse) String() string {
 func (*CompanyActivityResponse) ProtoMessage() {}
 
 func (x *CompanyActivityResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[28]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1591,7 +1669,7 @@ func (x *CompanyActivityResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompanyActivityResponse.ProtoReflect.Descriptor instead.
 func (*CompanyActivityResponse) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{28}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *CompanyActivityResponse) GetDevices() []*DeviceActivity {
@@ -1609,7 +1687,7 @@ type WatchCommandsRequest struct {
 
 func (x *WatchCommandsRequest) Reset() {
 	*x = WatchCommandsRequest{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[29]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1621,7 +1699,7 @@ func (x *WatchCommandsRequest) String() string {
 func (*WatchCommandsRequest) ProtoMessage() {}
 
 func (x *WatchCommandsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[29]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1634,7 +1712,7 @@ func (x *WatchCommandsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchCommandsRequest.ProtoReflect.Descriptor instead.
 func (*WatchCommandsRequest) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{29}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{30}
 }
 
 type Command struct {
@@ -1650,7 +1728,7 @@ type Command struct {
 
 func (x *Command) Reset() {
 	*x = Command{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[30]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1662,7 +1740,7 @@ func (x *Command) String() string {
 func (*Command) ProtoMessage() {}
 
 func (x *Command) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[30]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1675,7 +1753,7 @@ func (x *Command) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Command.ProtoReflect.Descriptor instead.
 func (*Command) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{30}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *Command) GetKind() isCommand_Kind {
@@ -1728,7 +1806,7 @@ type SyncNow struct {
 
 func (x *SyncNow) Reset() {
 	*x = SyncNow{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[31]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1740,7 +1818,7 @@ func (x *SyncNow) String() string {
 func (*SyncNow) ProtoMessage() {}
 
 func (x *SyncNow) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[31]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1753,7 +1831,7 @@ func (x *SyncNow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncNow.ProtoReflect.Descriptor instead.
 func (*SyncNow) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{31}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *SyncNow) GetRequestId() string {
@@ -1771,7 +1849,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[32]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1783,7 +1861,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[32]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1796,7 +1874,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{32}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{33}
 }
 
 type RequestSyncRequest struct {
@@ -1808,7 +1886,7 @@ type RequestSyncRequest struct {
 
 func (x *RequestSyncRequest) Reset() {
 	*x = RequestSyncRequest{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[33]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1820,7 +1898,7 @@ func (x *RequestSyncRequest) String() string {
 func (*RequestSyncRequest) ProtoMessage() {}
 
 func (x *RequestSyncRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[33]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1833,7 +1911,7 @@ func (x *RequestSyncRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestSyncRequest.ProtoReflect.Descriptor instead.
 func (*RequestSyncRequest) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{33}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *RequestSyncRequest) GetTimeoutSeconds() int32 {
@@ -1856,7 +1934,7 @@ type DeviceSyncStatus struct {
 
 func (x *DeviceSyncStatus) Reset() {
 	*x = DeviceSyncStatus{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[34]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1868,7 +1946,7 @@ func (x *DeviceSyncStatus) String() string {
 func (*DeviceSyncStatus) ProtoMessage() {}
 
 func (x *DeviceSyncStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[34]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1881,7 +1959,7 @@ func (x *DeviceSyncStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceSyncStatus.ProtoReflect.Descriptor instead.
 func (*DeviceSyncStatus) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{34}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *DeviceSyncStatus) GetDeviceId() string {
@@ -1928,7 +2006,7 @@ type RequestSyncResponse struct {
 
 func (x *RequestSyncResponse) Reset() {
 	*x = RequestSyncResponse{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[35]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1940,7 +2018,7 @@ func (x *RequestSyncResponse) String() string {
 func (*RequestSyncResponse) ProtoMessage() {}
 
 func (x *RequestSyncResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[35]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1953,7 +2031,7 @@ func (x *RequestSyncResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestSyncResponse.ProtoReflect.Descriptor instead.
 func (*RequestSyncResponse) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{35}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *RequestSyncResponse) GetDevices() []*DeviceSyncStatus {
@@ -1972,7 +2050,7 @@ type AckSyncRequest struct {
 
 func (x *AckSyncRequest) Reset() {
 	*x = AckSyncRequest{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[36]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1984,7 +2062,7 @@ func (x *AckSyncRequest) String() string {
 func (*AckSyncRequest) ProtoMessage() {}
 
 func (x *AckSyncRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[36]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1997,7 +2075,7 @@ func (x *AckSyncRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AckSyncRequest.ProtoReflect.Descriptor instead.
 func (*AckSyncRequest) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{36}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *AckSyncRequest) GetRequestId() string {
@@ -2015,7 +2093,7 @@ type AckSyncResponse struct {
 
 func (x *AckSyncResponse) Reset() {
 	*x = AckSyncResponse{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[37]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2027,7 +2105,7 @@ func (x *AckSyncResponse) String() string {
 func (*AckSyncResponse) ProtoMessage() {}
 
 func (x *AckSyncResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[37]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2040,7 +2118,7 @@ func (x *AckSyncResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AckSyncResponse.ProtoReflect.Descriptor instead.
 func (*AckSyncResponse) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{37}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{38}
 }
 
 type BeginClickUpOAuthRequest struct {
@@ -2051,7 +2129,7 @@ type BeginClickUpOAuthRequest struct {
 
 func (x *BeginClickUpOAuthRequest) Reset() {
 	*x = BeginClickUpOAuthRequest{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[38]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2063,7 +2141,7 @@ func (x *BeginClickUpOAuthRequest) String() string {
 func (*BeginClickUpOAuthRequest) ProtoMessage() {}
 
 func (x *BeginClickUpOAuthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[38]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2076,7 +2154,7 @@ func (x *BeginClickUpOAuthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginClickUpOAuthRequest.ProtoReflect.Descriptor instead.
 func (*BeginClickUpOAuthRequest) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{38}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{39}
 }
 
 type BeginClickUpOAuthResponse struct {
@@ -2088,7 +2166,7 @@ type BeginClickUpOAuthResponse struct {
 
 func (x *BeginClickUpOAuthResponse) Reset() {
 	*x = BeginClickUpOAuthResponse{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[39]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2100,7 +2178,7 @@ func (x *BeginClickUpOAuthResponse) String() string {
 func (*BeginClickUpOAuthResponse) ProtoMessage() {}
 
 func (x *BeginClickUpOAuthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[39]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2113,7 +2191,7 @@ func (x *BeginClickUpOAuthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginClickUpOAuthResponse.ProtoReflect.Descriptor instead.
 func (*BeginClickUpOAuthResponse) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{39}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *BeginClickUpOAuthResponse) GetAuthorizationUrl() string {
@@ -2132,7 +2210,7 @@ type ConnectPersonalRequest struct {
 
 func (x *ConnectPersonalRequest) Reset() {
 	*x = ConnectPersonalRequest{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[40]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2144,7 +2222,7 @@ func (x *ConnectPersonalRequest) String() string {
 func (*ConnectPersonalRequest) ProtoMessage() {}
 
 func (x *ConnectPersonalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[40]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2157,7 +2235,7 @@ func (x *ConnectPersonalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConnectPersonalRequest.ProtoReflect.Descriptor instead.
 func (*ConnectPersonalRequest) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{40}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ConnectPersonalRequest) GetToken() string {
@@ -2175,7 +2253,7 @@ type DisconnectClickUpRequest struct {
 
 func (x *DisconnectClickUpRequest) Reset() {
 	*x = DisconnectClickUpRequest{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[41]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2187,7 +2265,7 @@ func (x *DisconnectClickUpRequest) String() string {
 func (*DisconnectClickUpRequest) ProtoMessage() {}
 
 func (x *DisconnectClickUpRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[41]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2200,7 +2278,7 @@ func (x *DisconnectClickUpRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisconnectClickUpRequest.ProtoReflect.Descriptor instead.
 func (*DisconnectClickUpRequest) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{41}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{42}
 }
 
 type DisconnectClickUpResponse struct {
@@ -2211,7 +2289,7 @@ type DisconnectClickUpResponse struct {
 
 func (x *DisconnectClickUpResponse) Reset() {
 	*x = DisconnectClickUpResponse{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[42]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2223,7 +2301,7 @@ func (x *DisconnectClickUpResponse) String() string {
 func (*DisconnectClickUpResponse) ProtoMessage() {}
 
 func (x *DisconnectClickUpResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[42]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2236,7 +2314,7 @@ func (x *DisconnectClickUpResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisconnectClickUpResponse.ProtoReflect.Descriptor instead.
 func (*DisconnectClickUpResponse) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{42}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{43}
 }
 
 type ClickUpConnectionRequest struct {
@@ -2247,7 +2325,7 @@ type ClickUpConnectionRequest struct {
 
 func (x *ClickUpConnectionRequest) Reset() {
 	*x = ClickUpConnectionRequest{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[43]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2259,7 +2337,7 @@ func (x *ClickUpConnectionRequest) String() string {
 func (*ClickUpConnectionRequest) ProtoMessage() {}
 
 func (x *ClickUpConnectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[43]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2272,7 +2350,7 @@ func (x *ClickUpConnectionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClickUpConnectionRequest.ProtoReflect.Descriptor instead.
 func (*ClickUpConnectionRequest) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{43}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{44}
 }
 
 type ClickUpConnection struct {
@@ -2286,7 +2364,7 @@ type ClickUpConnection struct {
 
 func (x *ClickUpConnection) Reset() {
 	*x = ClickUpConnection{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[44]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2298,7 +2376,7 @@ func (x *ClickUpConnection) String() string {
 func (*ClickUpConnection) ProtoMessage() {}
 
 func (x *ClickUpConnection) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[44]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2311,7 +2389,7 @@ func (x *ClickUpConnection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClickUpConnection.ProtoReflect.Descriptor instead.
 func (*ClickUpConnection) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{44}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ClickUpConnection) GetConnected() bool {
@@ -2343,7 +2421,7 @@ type ListClickUpWorkspacesRequest struct {
 
 func (x *ListClickUpWorkspacesRequest) Reset() {
 	*x = ListClickUpWorkspacesRequest{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[45]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2355,7 +2433,7 @@ func (x *ListClickUpWorkspacesRequest) String() string {
 func (*ListClickUpWorkspacesRequest) ProtoMessage() {}
 
 func (x *ListClickUpWorkspacesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[45]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2368,7 +2446,7 @@ func (x *ListClickUpWorkspacesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClickUpWorkspacesRequest.ProtoReflect.Descriptor instead.
 func (*ListClickUpWorkspacesRequest) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{45}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{46}
 }
 
 type ListClickUpWorkspacesResponse struct {
@@ -2380,7 +2458,7 @@ type ListClickUpWorkspacesResponse struct {
 
 func (x *ListClickUpWorkspacesResponse) Reset() {
 	*x = ListClickUpWorkspacesResponse{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[46]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2392,7 +2470,7 @@ func (x *ListClickUpWorkspacesResponse) String() string {
 func (*ListClickUpWorkspacesResponse) ProtoMessage() {}
 
 func (x *ListClickUpWorkspacesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[46]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2405,7 +2483,7 @@ func (x *ListClickUpWorkspacesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClickUpWorkspacesResponse.ProtoReflect.Descriptor instead.
 func (*ListClickUpWorkspacesResponse) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{46}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ListClickUpWorkspacesResponse) GetWorkspaces() []*ClickUpWorkspace {
@@ -2425,7 +2503,7 @@ type ClickUpWorkspace struct {
 
 func (x *ClickUpWorkspace) Reset() {
 	*x = ClickUpWorkspace{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[47]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2437,7 +2515,7 @@ func (x *ClickUpWorkspace) String() string {
 func (*ClickUpWorkspace) ProtoMessage() {}
 
 func (x *ClickUpWorkspace) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[47]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2450,7 +2528,7 @@ func (x *ClickUpWorkspace) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClickUpWorkspace.ProtoReflect.Descriptor instead.
 func (*ClickUpWorkspace) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{47}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ClickUpWorkspace) GetId() string {
@@ -2477,7 +2555,7 @@ type ListClickUpTasksRequest struct {
 
 func (x *ListClickUpTasksRequest) Reset() {
 	*x = ListClickUpTasksRequest{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[48]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2489,7 +2567,7 @@ func (x *ListClickUpTasksRequest) String() string {
 func (*ListClickUpTasksRequest) ProtoMessage() {}
 
 func (x *ListClickUpTasksRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[48]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2502,7 +2580,7 @@ func (x *ListClickUpTasksRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClickUpTasksRequest.ProtoReflect.Descriptor instead.
 func (*ListClickUpTasksRequest) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{48}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ListClickUpTasksRequest) GetWorkspaceId() string {
@@ -2529,7 +2607,7 @@ type ListClickUpTasksResponse struct {
 
 func (x *ListClickUpTasksResponse) Reset() {
 	*x = ListClickUpTasksResponse{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[49]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2541,7 +2619,7 @@ func (x *ListClickUpTasksResponse) String() string {
 func (*ListClickUpTasksResponse) ProtoMessage() {}
 
 func (x *ListClickUpTasksResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[49]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2554,7 +2632,7 @@ func (x *ListClickUpTasksResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClickUpTasksResponse.ProtoReflect.Descriptor instead.
 func (*ListClickUpTasksResponse) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{49}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ListClickUpTasksResponse) GetTasks() []*ClickUpTask {
@@ -2583,7 +2661,7 @@ type ClickUpTask struct {
 
 func (x *ClickUpTask) Reset() {
 	*x = ClickUpTask{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[50]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2595,7 +2673,7 @@ func (x *ClickUpTask) String() string {
 func (*ClickUpTask) ProtoMessage() {}
 
 func (x *ClickUpTask) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[50]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2608,7 +2686,7 @@ func (x *ClickUpTask) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClickUpTask.ProtoReflect.Descriptor instead.
 func (*ClickUpTask) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{50}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ClickUpTask) GetId() string {
@@ -2653,7 +2731,7 @@ type SubmitClickUpTimeRequest struct {
 
 func (x *SubmitClickUpTimeRequest) Reset() {
 	*x = SubmitClickUpTimeRequest{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[51]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2665,7 +2743,7 @@ func (x *SubmitClickUpTimeRequest) String() string {
 func (*SubmitClickUpTimeRequest) ProtoMessage() {}
 
 func (x *SubmitClickUpTimeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[51]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2678,7 +2756,7 @@ func (x *SubmitClickUpTimeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitClickUpTimeRequest.ProtoReflect.Descriptor instead.
 func (*SubmitClickUpTimeRequest) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{51}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *SubmitClickUpTimeRequest) GetId() string {
@@ -2735,7 +2813,7 @@ type ClickUpSubmission struct {
 
 func (x *ClickUpSubmission) Reset() {
 	*x = ClickUpSubmission{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[52]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2747,7 +2825,7 @@ func (x *ClickUpSubmission) String() string {
 func (*ClickUpSubmission) ProtoMessage() {}
 
 func (x *ClickUpSubmission) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[52]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2760,7 +2838,7 @@ func (x *ClickUpSubmission) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClickUpSubmission.ProtoReflect.Descriptor instead.
 func (*ClickUpSubmission) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{52}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *ClickUpSubmission) GetState() ClickUpSubmission_State {
@@ -2800,7 +2878,7 @@ type ClickUpTaskDetailsRequest struct {
 
 func (x *ClickUpTaskDetailsRequest) Reset() {
 	*x = ClickUpTaskDetailsRequest{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[53]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2812,7 +2890,7 @@ func (x *ClickUpTaskDetailsRequest) String() string {
 func (*ClickUpTaskDetailsRequest) ProtoMessage() {}
 
 func (x *ClickUpTaskDetailsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[53]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2825,7 +2903,7 @@ func (x *ClickUpTaskDetailsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClickUpTaskDetailsRequest.ProtoReflect.Descriptor instead.
 func (*ClickUpTaskDetailsRequest) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{53}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ClickUpTaskDetailsRequest) GetTaskId() string {
@@ -2851,7 +2929,7 @@ type ClickUpTaskDetailsResponse struct {
 
 func (x *ClickUpTaskDetailsResponse) Reset() {
 	*x = ClickUpTaskDetailsResponse{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[54]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2863,7 +2941,7 @@ func (x *ClickUpTaskDetailsResponse) String() string {
 func (*ClickUpTaskDetailsResponse) ProtoMessage() {}
 
 func (x *ClickUpTaskDetailsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[54]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2876,7 +2954,7 @@ func (x *ClickUpTaskDetailsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClickUpTaskDetailsResponse.ProtoReflect.Descriptor instead.
 func (*ClickUpTaskDetailsResponse) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{54}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *ClickUpTaskDetailsResponse) GetName() string {
@@ -2946,7 +3024,7 @@ type ClickUpAttachment struct {
 
 func (x *ClickUpAttachment) Reset() {
 	*x = ClickUpAttachment{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[55]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2958,7 +3036,7 @@ func (x *ClickUpAttachment) String() string {
 func (*ClickUpAttachment) ProtoMessage() {}
 
 func (x *ClickUpAttachment) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[55]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2971,7 +3049,7 @@ func (x *ClickUpAttachment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClickUpAttachment.ProtoReflect.Descriptor instead.
 func (*ClickUpAttachment) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{55}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *ClickUpAttachment) GetName() string {
@@ -3005,7 +3083,7 @@ type ClickUpComment struct {
 
 func (x *ClickUpComment) Reset() {
 	*x = ClickUpComment{}
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[56]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3017,7 +3095,7 @@ func (x *ClickUpComment) String() string {
 func (*ClickUpComment) ProtoMessage() {}
 
 func (x *ClickUpComment) ProtoReflect() protoreflect.Message {
-	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[56]
+	mi := &file_antitimely_sync_v1_sync_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3030,7 +3108,7 @@ func (x *ClickUpComment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClickUpComment.ProtoReflect.Descriptor instead.
 func (*ClickUpComment) Descriptor() ([]byte, []int) {
-	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{56}
+	return file_antitimely_sync_v1_sync_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *ClickUpComment) GetAuthor() string {
@@ -3129,7 +3207,7 @@ const file_antitimely_sync_v1_sync_proto_rawDesc = "" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x126\n" +
 	"\x05hours\x18\x02 \x03(\v2 .antitimely.sync.v1.HourActivityR\x05hours\x126\n" +
 	"\x06inputs\x18\x03 \x03(\v2\x1e.antitimely.sync.v1.HumanInputR\x06inputs\"\x16\n" +
-	"\x14PushActivityResponse\"\xf9\x01\n" +
+	"\x14PushActivityResponse\"\xa3\x02\n" +
 	"\x16CompanyActivityRequest\x12\x18\n" +
 	"\acompany\x18\x01 \x01(\tR\acompany\x12\x1d\n" +
 	"\n" +
@@ -3137,7 +3215,8 @@ const file_antitimely_sync_v1_sync_proto_rawDesc = "" +
 	"\bend_unix\x18\x03 \x01(\x03R\aendUnix\x12*\n" +
 	"\x11exclude_device_id\x18\x04 \x01(\tR\x0fexcludeDeviceId\x12(\n" +
 	"\x10late_before_unix\x18\x05 \x01(\x03R\x0elateBeforeUnix\x125\n" +
-	"\x17late_changed_after_unix\x18\x06 \x01(\x03R\x14lateChangedAfterUnix\"\xf0\x01\n" +
+	"\x17late_changed_after_unix\x18\x06 \x01(\x03R\x14lateChangedAfterUnix\x12(\n" +
+	"\x10input_start_unix\x18\a \x01(\x03R\x0einputStartUnix\"\xd7\x02\n" +
 	"\x0eDeviceActivity\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x1f\n" +
 	"\vdevice_name\x18\x02 \x01(\tR\n" +
@@ -3145,7 +3224,12 @@ const file_antitimely_sync_v1_sync_proto_rawDesc = "" +
 	"\x05spans\x18\x03 \x03(\v2\x18.antitimely.sync.v1.SpanR\x05spans\x12\"\n" +
 	"\rinput_ts_unix\x18\x04 \x03(\x03R\vinputTsUnix\x12)\n" +
 	"\x10untagged_seconds\x18\x05 \x01(\x03R\x0funtaggedSeconds\x12!\n" +
-	"\flate_seconds\x18\x06 \x01(\x03R\vlateSeconds\"W\n" +
+	"\flate_seconds\x18\x06 \x01(\x03R\vlateSeconds\x12\x18\n" +
+	"\aretired\x18\a \x01(\bR\aretired\x12K\n" +
+	"\x0fother_companies\x18\b \x03(\v2\".antitimely.sync.v1.CompanySecondsR\x0eotherCompanies\"D\n" +
+	"\x0eCompanySeconds\x12\x18\n" +
+	"\acompany\x18\x01 \x01(\tR\acompany\x12\x18\n" +
+	"\aseconds\x18\x02 \x01(\x03R\aseconds\"W\n" +
 	"\x17CompanyActivityResponse\x12<\n" +
 	"\adevices\x18\x01 \x03(\v2\".antitimely.sync.v1.DeviceActivityR\adevices\"\x16\n" +
 	"\x14WatchCommandsRequest\"\x8a\x01\n" +
@@ -3280,7 +3364,7 @@ func file_antitimely_sync_v1_sync_proto_rawDescGZIP() []byte {
 }
 
 var file_antitimely_sync_v1_sync_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_antitimely_sync_v1_sync_proto_msgTypes = make([]protoimpl.MessageInfo, 57)
+var file_antitimely_sync_v1_sync_proto_msgTypes = make([]protoimpl.MessageInfo, 58)
 var file_antitimely_sync_v1_sync_proto_goTypes = []any{
 	(ClickUpSubmission_State)(0),          // 0: antitimely.sync.v1.ClickUpSubmission.State
 	(*HealthRequest)(nil),                 // 1: antitimely.sync.v1.HealthRequest
@@ -3311,35 +3395,36 @@ var file_antitimely_sync_v1_sync_proto_goTypes = []any{
 	(*PushActivityResponse)(nil),          // 26: antitimely.sync.v1.PushActivityResponse
 	(*CompanyActivityRequest)(nil),        // 27: antitimely.sync.v1.CompanyActivityRequest
 	(*DeviceActivity)(nil),                // 28: antitimely.sync.v1.DeviceActivity
-	(*CompanyActivityResponse)(nil),       // 29: antitimely.sync.v1.CompanyActivityResponse
-	(*WatchCommandsRequest)(nil),          // 30: antitimely.sync.v1.WatchCommandsRequest
-	(*Command)(nil),                       // 31: antitimely.sync.v1.Command
-	(*SyncNow)(nil),                       // 32: antitimely.sync.v1.SyncNow
-	(*Heartbeat)(nil),                     // 33: antitimely.sync.v1.Heartbeat
-	(*RequestSyncRequest)(nil),            // 34: antitimely.sync.v1.RequestSyncRequest
-	(*DeviceSyncStatus)(nil),              // 35: antitimely.sync.v1.DeviceSyncStatus
-	(*RequestSyncResponse)(nil),           // 36: antitimely.sync.v1.RequestSyncResponse
-	(*AckSyncRequest)(nil),                // 37: antitimely.sync.v1.AckSyncRequest
-	(*AckSyncResponse)(nil),               // 38: antitimely.sync.v1.AckSyncResponse
-	(*BeginClickUpOAuthRequest)(nil),      // 39: antitimely.sync.v1.BeginClickUpOAuthRequest
-	(*BeginClickUpOAuthResponse)(nil),     // 40: antitimely.sync.v1.BeginClickUpOAuthResponse
-	(*ConnectPersonalRequest)(nil),        // 41: antitimely.sync.v1.ConnectPersonalRequest
-	(*DisconnectClickUpRequest)(nil),      // 42: antitimely.sync.v1.DisconnectClickUpRequest
-	(*DisconnectClickUpResponse)(nil),     // 43: antitimely.sync.v1.DisconnectClickUpResponse
-	(*ClickUpConnectionRequest)(nil),      // 44: antitimely.sync.v1.ClickUpConnectionRequest
-	(*ClickUpConnection)(nil),             // 45: antitimely.sync.v1.ClickUpConnection
-	(*ListClickUpWorkspacesRequest)(nil),  // 46: antitimely.sync.v1.ListClickUpWorkspacesRequest
-	(*ListClickUpWorkspacesResponse)(nil), // 47: antitimely.sync.v1.ListClickUpWorkspacesResponse
-	(*ClickUpWorkspace)(nil),              // 48: antitimely.sync.v1.ClickUpWorkspace
-	(*ListClickUpTasksRequest)(nil),       // 49: antitimely.sync.v1.ListClickUpTasksRequest
-	(*ListClickUpTasksResponse)(nil),      // 50: antitimely.sync.v1.ListClickUpTasksResponse
-	(*ClickUpTask)(nil),                   // 51: antitimely.sync.v1.ClickUpTask
-	(*SubmitClickUpTimeRequest)(nil),      // 52: antitimely.sync.v1.SubmitClickUpTimeRequest
-	(*ClickUpSubmission)(nil),             // 53: antitimely.sync.v1.ClickUpSubmission
-	(*ClickUpTaskDetailsRequest)(nil),     // 54: antitimely.sync.v1.ClickUpTaskDetailsRequest
-	(*ClickUpTaskDetailsResponse)(nil),    // 55: antitimely.sync.v1.ClickUpTaskDetailsResponse
-	(*ClickUpAttachment)(nil),             // 56: antitimely.sync.v1.ClickUpAttachment
-	(*ClickUpComment)(nil),                // 57: antitimely.sync.v1.ClickUpComment
+	(*CompanySeconds)(nil),                // 29: antitimely.sync.v1.CompanySeconds
+	(*CompanyActivityResponse)(nil),       // 30: antitimely.sync.v1.CompanyActivityResponse
+	(*WatchCommandsRequest)(nil),          // 31: antitimely.sync.v1.WatchCommandsRequest
+	(*Command)(nil),                       // 32: antitimely.sync.v1.Command
+	(*SyncNow)(nil),                       // 33: antitimely.sync.v1.SyncNow
+	(*Heartbeat)(nil),                     // 34: antitimely.sync.v1.Heartbeat
+	(*RequestSyncRequest)(nil),            // 35: antitimely.sync.v1.RequestSyncRequest
+	(*DeviceSyncStatus)(nil),              // 36: antitimely.sync.v1.DeviceSyncStatus
+	(*RequestSyncResponse)(nil),           // 37: antitimely.sync.v1.RequestSyncResponse
+	(*AckSyncRequest)(nil),                // 38: antitimely.sync.v1.AckSyncRequest
+	(*AckSyncResponse)(nil),               // 39: antitimely.sync.v1.AckSyncResponse
+	(*BeginClickUpOAuthRequest)(nil),      // 40: antitimely.sync.v1.BeginClickUpOAuthRequest
+	(*BeginClickUpOAuthResponse)(nil),     // 41: antitimely.sync.v1.BeginClickUpOAuthResponse
+	(*ConnectPersonalRequest)(nil),        // 42: antitimely.sync.v1.ConnectPersonalRequest
+	(*DisconnectClickUpRequest)(nil),      // 43: antitimely.sync.v1.DisconnectClickUpRequest
+	(*DisconnectClickUpResponse)(nil),     // 44: antitimely.sync.v1.DisconnectClickUpResponse
+	(*ClickUpConnectionRequest)(nil),      // 45: antitimely.sync.v1.ClickUpConnectionRequest
+	(*ClickUpConnection)(nil),             // 46: antitimely.sync.v1.ClickUpConnection
+	(*ListClickUpWorkspacesRequest)(nil),  // 47: antitimely.sync.v1.ListClickUpWorkspacesRequest
+	(*ListClickUpWorkspacesResponse)(nil), // 48: antitimely.sync.v1.ListClickUpWorkspacesResponse
+	(*ClickUpWorkspace)(nil),              // 49: antitimely.sync.v1.ClickUpWorkspace
+	(*ListClickUpTasksRequest)(nil),       // 50: antitimely.sync.v1.ListClickUpTasksRequest
+	(*ListClickUpTasksResponse)(nil),      // 51: antitimely.sync.v1.ListClickUpTasksResponse
+	(*ClickUpTask)(nil),                   // 52: antitimely.sync.v1.ClickUpTask
+	(*SubmitClickUpTimeRequest)(nil),      // 53: antitimely.sync.v1.SubmitClickUpTimeRequest
+	(*ClickUpSubmission)(nil),             // 54: antitimely.sync.v1.ClickUpSubmission
+	(*ClickUpTaskDetailsRequest)(nil),     // 55: antitimely.sync.v1.ClickUpTaskDetailsRequest
+	(*ClickUpTaskDetailsResponse)(nil),    // 56: antitimely.sync.v1.ClickUpTaskDetailsResponse
+	(*ClickUpAttachment)(nil),             // 57: antitimely.sync.v1.ClickUpAttachment
+	(*ClickUpComment)(nil),                // 58: antitimely.sync.v1.ClickUpComment
 }
 var file_antitimely_sync_v1_sync_proto_depIdxs = []int32{
 	9,  // 0: antitimely.sync.v1.PushRequest.records:type_name -> antitimely.sync.v1.Record
@@ -3353,60 +3438,61 @@ var file_antitimely_sync_v1_sync_proto_depIdxs = []int32{
 	23, // 8: antitimely.sync.v1.PushActivityRequest.hours:type_name -> antitimely.sync.v1.HourActivity
 	24, // 9: antitimely.sync.v1.PushActivityRequest.inputs:type_name -> antitimely.sync.v1.HumanInput
 	21, // 10: antitimely.sync.v1.DeviceActivity.spans:type_name -> antitimely.sync.v1.Span
-	28, // 11: antitimely.sync.v1.CompanyActivityResponse.devices:type_name -> antitimely.sync.v1.DeviceActivity
-	32, // 12: antitimely.sync.v1.Command.sync_now:type_name -> antitimely.sync.v1.SyncNow
-	33, // 13: antitimely.sync.v1.Command.heartbeat:type_name -> antitimely.sync.v1.Heartbeat
-	35, // 14: antitimely.sync.v1.RequestSyncResponse.devices:type_name -> antitimely.sync.v1.DeviceSyncStatus
-	48, // 15: antitimely.sync.v1.ListClickUpWorkspacesResponse.workspaces:type_name -> antitimely.sync.v1.ClickUpWorkspace
-	51, // 16: antitimely.sync.v1.ListClickUpTasksResponse.tasks:type_name -> antitimely.sync.v1.ClickUpTask
-	0,  // 17: antitimely.sync.v1.ClickUpSubmission.state:type_name -> antitimely.sync.v1.ClickUpSubmission.State
-	56, // 18: antitimely.sync.v1.ClickUpTaskDetailsResponse.attachments:type_name -> antitimely.sync.v1.ClickUpAttachment
-	57, // 19: antitimely.sync.v1.ClickUpTaskDetailsResponse.comments:type_name -> antitimely.sync.v1.ClickUpComment
-	1,  // 20: antitimely.sync.v1.SyncService.Health:input_type -> antitimely.sync.v1.HealthRequest
-	3,  // 21: antitimely.sync.v1.SyncService.RegisterDevice:input_type -> antitimely.sync.v1.RegisterDeviceRequest
-	5,  // 22: antitimely.sync.v1.SyncService.RevokeDevice:input_type -> antitimely.sync.v1.RevokeDeviceRequest
-	7,  // 23: antitimely.sync.v1.SyncService.Push:input_type -> antitimely.sync.v1.PushRequest
-	13, // 24: antitimely.sync.v1.SyncService.ListProjects:input_type -> antitimely.sync.v1.ListProjectsRequest
-	16, // 25: antitimely.sync.v1.SyncService.LinkProject:input_type -> antitimely.sync.v1.LinkProjectRequest
-	18, // 26: antitimely.sync.v1.SyncService.Totals:input_type -> antitimely.sync.v1.TotalsRequest
-	25, // 27: antitimely.sync.v1.SyncService.PushActivity:input_type -> antitimely.sync.v1.PushActivityRequest
-	27, // 28: antitimely.sync.v1.SyncService.CompanyActivity:input_type -> antitimely.sync.v1.CompanyActivityRequest
-	30, // 29: antitimely.sync.v1.SyncService.WatchCommands:input_type -> antitimely.sync.v1.WatchCommandsRequest
-	34, // 30: antitimely.sync.v1.SyncService.RequestSync:input_type -> antitimely.sync.v1.RequestSyncRequest
-	37, // 31: antitimely.sync.v1.SyncService.AckSync:input_type -> antitimely.sync.v1.AckSyncRequest
-	39, // 32: antitimely.sync.v1.ClickUpService.BeginOAuth:input_type -> antitimely.sync.v1.BeginClickUpOAuthRequest
-	41, // 33: antitimely.sync.v1.ClickUpService.ConnectPersonal:input_type -> antitimely.sync.v1.ConnectPersonalRequest
-	42, // 34: antitimely.sync.v1.ClickUpService.Disconnect:input_type -> antitimely.sync.v1.DisconnectClickUpRequest
-	44, // 35: antitimely.sync.v1.ClickUpService.Connection:input_type -> antitimely.sync.v1.ClickUpConnectionRequest
-	46, // 36: antitimely.sync.v1.ClickUpService.ListWorkspaces:input_type -> antitimely.sync.v1.ListClickUpWorkspacesRequest
-	49, // 37: antitimely.sync.v1.ClickUpService.ListTasks:input_type -> antitimely.sync.v1.ListClickUpTasksRequest
-	54, // 38: antitimely.sync.v1.ClickUpService.TaskDetails:input_type -> antitimely.sync.v1.ClickUpTaskDetailsRequest
-	52, // 39: antitimely.sync.v1.ClickUpService.SubmitTime:input_type -> antitimely.sync.v1.SubmitClickUpTimeRequest
-	2,  // 40: antitimely.sync.v1.SyncService.Health:output_type -> antitimely.sync.v1.HealthResponse
-	4,  // 41: antitimely.sync.v1.SyncService.RegisterDevice:output_type -> antitimely.sync.v1.RegisterDeviceResponse
-	6,  // 42: antitimely.sync.v1.SyncService.RevokeDevice:output_type -> antitimely.sync.v1.RevokeDeviceResponse
-	8,  // 43: antitimely.sync.v1.SyncService.Push:output_type -> antitimely.sync.v1.PushResponse
-	14, // 44: antitimely.sync.v1.SyncService.ListProjects:output_type -> antitimely.sync.v1.ListProjectsResponse
-	17, // 45: antitimely.sync.v1.SyncService.LinkProject:output_type -> antitimely.sync.v1.LinkProjectResponse
-	19, // 46: antitimely.sync.v1.SyncService.Totals:output_type -> antitimely.sync.v1.TotalsResponse
-	26, // 47: antitimely.sync.v1.SyncService.PushActivity:output_type -> antitimely.sync.v1.PushActivityResponse
-	29, // 48: antitimely.sync.v1.SyncService.CompanyActivity:output_type -> antitimely.sync.v1.CompanyActivityResponse
-	31, // 49: antitimely.sync.v1.SyncService.WatchCommands:output_type -> antitimely.sync.v1.Command
-	36, // 50: antitimely.sync.v1.SyncService.RequestSync:output_type -> antitimely.sync.v1.RequestSyncResponse
-	38, // 51: antitimely.sync.v1.SyncService.AckSync:output_type -> antitimely.sync.v1.AckSyncResponse
-	40, // 52: antitimely.sync.v1.ClickUpService.BeginOAuth:output_type -> antitimely.sync.v1.BeginClickUpOAuthResponse
-	45, // 53: antitimely.sync.v1.ClickUpService.ConnectPersonal:output_type -> antitimely.sync.v1.ClickUpConnection
-	43, // 54: antitimely.sync.v1.ClickUpService.Disconnect:output_type -> antitimely.sync.v1.DisconnectClickUpResponse
-	45, // 55: antitimely.sync.v1.ClickUpService.Connection:output_type -> antitimely.sync.v1.ClickUpConnection
-	47, // 56: antitimely.sync.v1.ClickUpService.ListWorkspaces:output_type -> antitimely.sync.v1.ListClickUpWorkspacesResponse
-	50, // 57: antitimely.sync.v1.ClickUpService.ListTasks:output_type -> antitimely.sync.v1.ListClickUpTasksResponse
-	55, // 58: antitimely.sync.v1.ClickUpService.TaskDetails:output_type -> antitimely.sync.v1.ClickUpTaskDetailsResponse
-	53, // 59: antitimely.sync.v1.ClickUpService.SubmitTime:output_type -> antitimely.sync.v1.ClickUpSubmission
-	40, // [40:60] is the sub-list for method output_type
-	20, // [20:40] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	29, // 11: antitimely.sync.v1.DeviceActivity.other_companies:type_name -> antitimely.sync.v1.CompanySeconds
+	28, // 12: antitimely.sync.v1.CompanyActivityResponse.devices:type_name -> antitimely.sync.v1.DeviceActivity
+	33, // 13: antitimely.sync.v1.Command.sync_now:type_name -> antitimely.sync.v1.SyncNow
+	34, // 14: antitimely.sync.v1.Command.heartbeat:type_name -> antitimely.sync.v1.Heartbeat
+	36, // 15: antitimely.sync.v1.RequestSyncResponse.devices:type_name -> antitimely.sync.v1.DeviceSyncStatus
+	49, // 16: antitimely.sync.v1.ListClickUpWorkspacesResponse.workspaces:type_name -> antitimely.sync.v1.ClickUpWorkspace
+	52, // 17: antitimely.sync.v1.ListClickUpTasksResponse.tasks:type_name -> antitimely.sync.v1.ClickUpTask
+	0,  // 18: antitimely.sync.v1.ClickUpSubmission.state:type_name -> antitimely.sync.v1.ClickUpSubmission.State
+	57, // 19: antitimely.sync.v1.ClickUpTaskDetailsResponse.attachments:type_name -> antitimely.sync.v1.ClickUpAttachment
+	58, // 20: antitimely.sync.v1.ClickUpTaskDetailsResponse.comments:type_name -> antitimely.sync.v1.ClickUpComment
+	1,  // 21: antitimely.sync.v1.SyncService.Health:input_type -> antitimely.sync.v1.HealthRequest
+	3,  // 22: antitimely.sync.v1.SyncService.RegisterDevice:input_type -> antitimely.sync.v1.RegisterDeviceRequest
+	5,  // 23: antitimely.sync.v1.SyncService.RevokeDevice:input_type -> antitimely.sync.v1.RevokeDeviceRequest
+	7,  // 24: antitimely.sync.v1.SyncService.Push:input_type -> antitimely.sync.v1.PushRequest
+	13, // 25: antitimely.sync.v1.SyncService.ListProjects:input_type -> antitimely.sync.v1.ListProjectsRequest
+	16, // 26: antitimely.sync.v1.SyncService.LinkProject:input_type -> antitimely.sync.v1.LinkProjectRequest
+	18, // 27: antitimely.sync.v1.SyncService.Totals:input_type -> antitimely.sync.v1.TotalsRequest
+	25, // 28: antitimely.sync.v1.SyncService.PushActivity:input_type -> antitimely.sync.v1.PushActivityRequest
+	27, // 29: antitimely.sync.v1.SyncService.CompanyActivity:input_type -> antitimely.sync.v1.CompanyActivityRequest
+	31, // 30: antitimely.sync.v1.SyncService.WatchCommands:input_type -> antitimely.sync.v1.WatchCommandsRequest
+	35, // 31: antitimely.sync.v1.SyncService.RequestSync:input_type -> antitimely.sync.v1.RequestSyncRequest
+	38, // 32: antitimely.sync.v1.SyncService.AckSync:input_type -> antitimely.sync.v1.AckSyncRequest
+	40, // 33: antitimely.sync.v1.ClickUpService.BeginOAuth:input_type -> antitimely.sync.v1.BeginClickUpOAuthRequest
+	42, // 34: antitimely.sync.v1.ClickUpService.ConnectPersonal:input_type -> antitimely.sync.v1.ConnectPersonalRequest
+	43, // 35: antitimely.sync.v1.ClickUpService.Disconnect:input_type -> antitimely.sync.v1.DisconnectClickUpRequest
+	45, // 36: antitimely.sync.v1.ClickUpService.Connection:input_type -> antitimely.sync.v1.ClickUpConnectionRequest
+	47, // 37: antitimely.sync.v1.ClickUpService.ListWorkspaces:input_type -> antitimely.sync.v1.ListClickUpWorkspacesRequest
+	50, // 38: antitimely.sync.v1.ClickUpService.ListTasks:input_type -> antitimely.sync.v1.ListClickUpTasksRequest
+	55, // 39: antitimely.sync.v1.ClickUpService.TaskDetails:input_type -> antitimely.sync.v1.ClickUpTaskDetailsRequest
+	53, // 40: antitimely.sync.v1.ClickUpService.SubmitTime:input_type -> antitimely.sync.v1.SubmitClickUpTimeRequest
+	2,  // 41: antitimely.sync.v1.SyncService.Health:output_type -> antitimely.sync.v1.HealthResponse
+	4,  // 42: antitimely.sync.v1.SyncService.RegisterDevice:output_type -> antitimely.sync.v1.RegisterDeviceResponse
+	6,  // 43: antitimely.sync.v1.SyncService.RevokeDevice:output_type -> antitimely.sync.v1.RevokeDeviceResponse
+	8,  // 44: antitimely.sync.v1.SyncService.Push:output_type -> antitimely.sync.v1.PushResponse
+	14, // 45: antitimely.sync.v1.SyncService.ListProjects:output_type -> antitimely.sync.v1.ListProjectsResponse
+	17, // 46: antitimely.sync.v1.SyncService.LinkProject:output_type -> antitimely.sync.v1.LinkProjectResponse
+	19, // 47: antitimely.sync.v1.SyncService.Totals:output_type -> antitimely.sync.v1.TotalsResponse
+	26, // 48: antitimely.sync.v1.SyncService.PushActivity:output_type -> antitimely.sync.v1.PushActivityResponse
+	30, // 49: antitimely.sync.v1.SyncService.CompanyActivity:output_type -> antitimely.sync.v1.CompanyActivityResponse
+	32, // 50: antitimely.sync.v1.SyncService.WatchCommands:output_type -> antitimely.sync.v1.Command
+	37, // 51: antitimely.sync.v1.SyncService.RequestSync:output_type -> antitimely.sync.v1.RequestSyncResponse
+	39, // 52: antitimely.sync.v1.SyncService.AckSync:output_type -> antitimely.sync.v1.AckSyncResponse
+	41, // 53: antitimely.sync.v1.ClickUpService.BeginOAuth:output_type -> antitimely.sync.v1.BeginClickUpOAuthResponse
+	46, // 54: antitimely.sync.v1.ClickUpService.ConnectPersonal:output_type -> antitimely.sync.v1.ClickUpConnection
+	44, // 55: antitimely.sync.v1.ClickUpService.Disconnect:output_type -> antitimely.sync.v1.DisconnectClickUpResponse
+	46, // 56: antitimely.sync.v1.ClickUpService.Connection:output_type -> antitimely.sync.v1.ClickUpConnection
+	48, // 57: antitimely.sync.v1.ClickUpService.ListWorkspaces:output_type -> antitimely.sync.v1.ListClickUpWorkspacesResponse
+	51, // 58: antitimely.sync.v1.ClickUpService.ListTasks:output_type -> antitimely.sync.v1.ListClickUpTasksResponse
+	56, // 59: antitimely.sync.v1.ClickUpService.TaskDetails:output_type -> antitimely.sync.v1.ClickUpTaskDetailsResponse
+	54, // 60: antitimely.sync.v1.ClickUpService.SubmitTime:output_type -> antitimely.sync.v1.ClickUpSubmission
+	41, // [41:61] is the sub-list for method output_type
+	21, // [21:41] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_antitimely_sync_v1_sync_proto_init() }
@@ -3419,7 +3505,7 @@ func file_antitimely_sync_v1_sync_proto_init() {
 		(*Record_TimeSlice)(nil),
 		(*Record_Tombstone)(nil),
 	}
-	file_antitimely_sync_v1_sync_proto_msgTypes[30].OneofWrappers = []any{
+	file_antitimely_sync_v1_sync_proto_msgTypes[31].OneofWrappers = []any{
 		(*Command_SyncNow)(nil),
 		(*Command_Heartbeat)(nil),
 	}
@@ -3429,7 +3515,7 @@ func file_antitimely_sync_v1_sync_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_antitimely_sync_v1_sync_proto_rawDesc), len(file_antitimely_sync_v1_sync_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   57,
+			NumMessages:   58,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

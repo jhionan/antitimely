@@ -188,8 +188,13 @@ func loadActivitySpans(ctx context.Context, tx *sql.Tx, device string, hour int6
 
 const maxActivityWindowSeconds = 366 * 24 * secondsPerHour
 
-// CompanyActivity returns, for every other non-revoked device of the caller's
-// account, that device's spans for one company clipped to [start, end).
+// maxOtherCompanies bounds the per-device list of other company names.
+const maxOtherCompanies = 50
+
+// CompanyActivity returns, for every other device of the caller's account,
+// that device's spans for one company clipped to [start, end). Revoked devices
+// stay in the result, flagged retired: what they already uploaded is billable
+// history that revoking a machine must not erase.
 func (s *Service) CompanyActivity(ctx context.Context, req *connect.Request[v1.CompanyActivityRequest]) (*connect.Response[v1.CompanyActivityResponse], error) {
 	_, account, err := s.device(ctx, req.Header())
 	if err != nil {
@@ -201,6 +206,9 @@ func (s *Service) CompanyActivity(ctx context.Context, req *connect.Request[v1.C
 	}
 	if m.StartUnix <= 0 || m.EndUnix <= m.StartUnix || m.EndUnix > maxUnix || m.EndUnix-m.StartUnix > maxActivityWindowSeconds {
 		return nil, invalid("window must satisfy 0 < start < end and span at most 366 days")
+	}
+	if m.InputStartUnix != 0 && (m.InputStartUnix < 0 || m.InputStartUnix > m.StartUnix || m.StartUnix-m.InputStartUnix > maxActivityWindowSeconds) {
+		return nil, invalid("input_start_unix must lie in [start - 366 days, start]")
 	}
 	devices, err := s.activityDevices(ctx, account, m.ExcludeDeviceId)
 	if err != nil {
@@ -215,7 +223,7 @@ func (s *Service) CompanyActivity(ctx context.Context, req *connect.Request[v1.C
 }
 
 func (s *Service) activityDevices(ctx context.Context, account, exclude string) ([]*v1.DeviceActivity, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM devices WHERE account_id = ? AND revoked = 0 AND id <> ? ORDER BY name, id`, account, exclude)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, revoked <> 0 FROM devices WHERE account_id = ? AND id <> ? ORDER BY name, id`, account, exclude)
 	if err != nil {
 		return nil, storageError(err)
 	}
@@ -223,7 +231,7 @@ func (s *Service) activityDevices(ctx context.Context, account, exclude string) 
 	var out []*v1.DeviceActivity
 	for rows.Next() {
 		d := &v1.DeviceActivity{}
-		if err := rows.Scan(&d.DeviceId, &d.DeviceName); err != nil {
+		if err := rows.Scan(&d.DeviceId, &d.DeviceName, &d.Retired); err != nil {
 			return nil, storageError(err)
 		}
 		out = append(out, d)
@@ -253,9 +261,13 @@ func (s *Service) fillDeviceActivity(ctx context.Context, d *v1.DeviceActivity, 
 	if err := spanRows.Err(); err != nil {
 		return err
 	}
+	inputStart := m.StartUnix
+	if m.InputStartUnix != 0 {
+		inputStart = m.InputStartUnix
+	}
 	inputRows, err := s.db.QueryContext(ctx, `
 		SELECT ts FROM activity_inputs WHERE device_id = ? AND company = ? AND ts >= ? AND ts < ? ORDER BY ts`,
-		d.DeviceId, m.Company, m.StartUnix, m.EndUnix)
+		d.DeviceId, m.Company, inputStart, m.EndUnix)
 	if err != nil {
 		return err
 	}
@@ -275,13 +287,43 @@ func (s *Service) fillDeviceActivity(ctx context.Context, d *v1.DeviceActivity, 
 		d.DeviceId, m.StartUnix, m.EndUnix).Scan(&d.UntaggedSeconds); err != nil {
 		return err
 	}
+	if err := s.fillOtherCompanies(ctx, d, m); err != nil {
+		return err
+	}
 	if m.LateBeforeUnix == 0 {
 		return nil
 	}
+	// Late time is only counted in hours that end at or before the cutoff: the
+	// hour holding the cutoff is re-pushed whenever the device keeps working
+	// after it, which would otherwise report pre-cutoff time as late.
 	return s.db.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(sp.end_unix - sp.start_unix), 0)
 		FROM activity_spans sp
 		JOIN activity_hours h ON h.device_id = sp.device_id AND h.hour_start = sp.hour_start
-		WHERE sp.device_id = ? AND sp.company = ? AND sp.start_unix < ? AND h.changed_unix > ?`,
+		WHERE sp.device_id = ? AND sp.company = ? AND sp.hour_start + 3600 <= ? AND h.changed_unix > ?`,
 		d.DeviceId, m.Company, m.LateBeforeUnix, m.LateChangedAfterUnix).Scan(&d.LateSeconds)
+}
+
+// fillOtherCompanies lists the device's seconds in [start, end) under every
+// company name except the requested one, so a name that differs only by case
+// is visible to the caller.
+func (s *Service) fillOtherCompanies(ctx context.Context, d *v1.DeviceActivity, m *v1.CompanyActivityRequest) error {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT company, SUM(MIN(end_unix, ?2) - MAX(start_unix, ?1)) AS secs
+		FROM activity_spans
+		WHERE device_id = ?3 AND company <> ?4 AND end_unix > ?1 AND start_unix < ?2
+		GROUP BY company ORDER BY secs DESC, company LIMIT ?5`,
+		m.StartUnix, m.EndUnix, d.DeviceId, m.Company, maxOtherCompanies)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		c := &v1.CompanySeconds{}
+		if err := rows.Scan(&c.Company, &c.Seconds); err != nil {
+			return err
+		}
+		d.OtherCompanies = append(d.OtherCompanies, c)
+	}
+	return rows.Err()
 }

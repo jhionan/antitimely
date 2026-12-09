@@ -114,6 +114,8 @@ message CompanyActivityRequest {
   string exclude_device_id = 4;
   int64 late_before_unix = 5;
   int64 late_changed_after_unix = 6;
+  // Start of the window for the human-input query only (0 = start_unix).
+  int64 input_start_unix = 7;
 }
 message DeviceActivity {
   string device_id = 1;
@@ -122,6 +124,13 @@ message DeviceActivity {
   repeated int64 input_ts_unix = 4;
   int64 untagged_seconds = 5;
   int64 late_seconds = 6;
+  // True for a revoked device whose already-uploaded hours stay in the union.
+  bool retired = 7;
+  repeated CompanySeconds other_companies = 8;
+}
+message CompanySeconds {
+  string company = 1;
+  int64 seconds = 2;
 }
 message CompanyActivityResponse { repeated DeviceActivity devices = 1; }
 
