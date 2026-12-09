@@ -353,6 +353,7 @@ func invoiceGenerateFlow(stdin *bufio.Scanner) {
 			invoice.FormatMoney(reply.CreditAppliedCents, reply.Currency),
 			invoice.FormatMoney(reply.CreditRemainingCents, reply.Currency))
 	}
+	fmt.Print(formatDeviceLines(reply.Devices))
 	openAndReveal(reply.PDFPath)
 }
 

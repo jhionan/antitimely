@@ -20,6 +20,7 @@ func isDaemonStall(err error) bool {
 // invoiceGenerateRPC calls InvoiceGenerate, retrying up to 3 times on a
 // transient daemon stall (a fresh dial each attempt).
 func invoiceGenerateRPC(args rpcapi.InvoiceGenerateArgs) (rpcapi.InvoiceGenerateReply, error) {
+	announceSyncWait()
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		client, code := dialOrExit()

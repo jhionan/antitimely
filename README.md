@@ -312,7 +312,7 @@ sync_endpoint: https://sync.example.com
 sync_token_file: ~/.antitimely/device.json
 ```
 
-The daemon queues project names and assigned time intervals recorded after opt-in. Observation details, rules, window titles, and file paths stay local. Upload retries are idempotent. Use `antitimely sync status` to see the queue and the most recent result. Set both keys to empty to pause sync. Each database is bound to its first endpoint and device to prevent sending history to another account.
+The daemon queues project names and assigned time intervals recorded after opt-in. Observation details, rules, window titles, and file paths stay local. Upload retries are idempotent. Use `antitimely sync status` to see the hours waiting to upload and the most recent result. Set both keys to empty to pause sync. Each database is bound to its first endpoint and device to prevent sending history to another account.
 
 Account-authenticated RPCs list device projects, link projects across devices to a shared group, and report the union of time intervals by project and across the account. Devices can only upload under their own identity. Projects with the same name remain distinct until explicitly linked.
 

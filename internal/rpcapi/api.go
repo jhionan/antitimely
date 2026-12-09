@@ -157,6 +157,36 @@ type InvoiceGenerateReply struct {
 	StaleOverridden bool          // billed although a device was stale or the sync server unreachable
 }
 
+// LocalDeviceKey is the DayHours.ByDevice key for the machine that served the
+// request; the other devices are keyed by their own names.
+const LocalDeviceKey = "this machine"
+
+// CompanyHoursArgs asks for a company's tracked hours in [FromUnix, ToUnix),
+// merged across devices exactly as an invoice would bill them. Read-only.
+type CompanyHoursArgs struct {
+	Company          string
+	FromUnix, ToUnix int64 // both required
+	AllowStaleDevice bool
+}
+
+// DayHours is one calendar day in the billing zone.
+type DayHours struct {
+	Date    string // 2006-01-02
+	Seconds int64  // union of every device: what an invoice would bill
+	// ByDevice holds each source's own seconds that day, keyed by device name
+	// (LocalDeviceKey for this machine). Overlap makes them sum to more than
+	// Seconds.
+	ByDevice map[string]int64
+}
+
+type CompanyHoursReply struct {
+	TotalSeconds    int64 // union; the Days sum to it
+	LocalSeconds    int64 // this machine's own time in the window
+	Days            []DayHours
+	Devices         []DeviceHours
+	StaleOverridden bool
+}
+
 type InvoiceAdvanceArgs struct {
 	CompanyName   string
 	AmountCents   int64

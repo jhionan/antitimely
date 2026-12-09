@@ -35,6 +35,12 @@ type companyTime struct {
 	RemoteInputs []int64 // human inputs of the other devices, window widened by the overnight lookback
 	Devices      []rpcapi.DeviceHours
 	StaleNames   []string // devices (or the server) that could not be brought up to date
+
+	// Local is this machine's own ticks in the window (read-only reports split
+	// them per day); DeviceSpans holds each Devices entry's own clipped,
+	// merged spans, index for index (nil for a device with nothing uploaded).
+	Local       []int64
+	DeviceSpans [][]activity.Span
 }
 
 // gatherCompanyTime returns the company's billed ticks in [from, to): this
@@ -50,7 +56,7 @@ func (s *AntitimelyService) gatherCompanyTime(ctx context.Context, companyID int
 		return companyTime{}, err
 	}
 	if s.Peer == nil {
-		return companyTime{Ticks: local}, nil
+		return companyTime{Ticks: local, Local: local}, nil
 	}
 
 	var out companyTime
@@ -88,7 +94,8 @@ func (s *AntitimelyService) gatherCompanyTime(ctx context.Context, companyID int
 			}
 			return companyTime{}, errors.New(msg + "; pass --allow-stale-device to bill this machine's time only")
 		}
-		return companyTime{Ticks: local, Devices: out.Devices, StaleNames: append(known, stale...)}, nil
+		return companyTime{Ticks: local, Local: local, Devices: out.Devices, DeviceSpans: make([][]activity.Span, len(out.Devices)),
+			StaleNames: append(known, stale...)}, nil
 	}
 
 	tickSec := s.TickIntervalSeconds
@@ -107,26 +114,29 @@ func (s *AntitimelyService) gatherCompanyTime(ctx context.Context, companyID int
 	}
 	slices.Sort(out.RemoteInputs)
 
-	device := func(id, name string, stale bool) rpcapi.DeviceHours {
+	out.Local = local
+	addDevice := func(id, name string, stale bool) {
 		a := byID[id]
 		delete(byID, id)
 		if name == "" {
 			name = a.Name
 		}
-		return rpcapi.DeviceHours{
+		own := activity.Union(activity.Clip(a.Spans, from, to))
+		out.Devices = append(out.Devices, rpcapi.DeviceHours{
 			Name:            name,
-			Seconds:         activity.Seconds(activity.Union(activity.Clip(a.Spans, from, to))),
+			Seconds:         activity.Seconds(own),
 			UntaggedSeconds: a.UntaggedSeconds,
 			LateSeconds:     a.LateSeconds,
 			Stale:           stale,
-		}
+		})
+		out.DeviceSpans = append(out.DeviceSpans, own)
 	}
 	for _, d := range statuses {
-		out.Devices = append(out.Devices, device(d.DeviceID, d.Name, !d.Acked))
+		addDevice(d.DeviceID, d.Name, !d.Acked)
 	}
 	for _, a := range acts {
 		if _, ok := byID[a.DeviceID]; ok { // reported activity without a sync status
-			out.Devices = append(out.Devices, device(a.DeviceID, a.Name, false))
+			addDevice(a.DeviceID, a.Name, false)
 		}
 	}
 

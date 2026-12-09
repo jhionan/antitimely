@@ -17,12 +17,12 @@ func importTranscriptsCmd(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 64
 	}
-	fromUnix, err := parseOptionalDate(*from)
+	fromUnix, err := parseOptionalDate(*from, billingLocation())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "invalid --from:", err)
 		return 64
 	}
-	toUnix, err := parseOptionalDate(*to)
+	toUnix, err := parseOptionalDate(*to, billingLocation())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "invalid --to:", err)
 		return 64
@@ -55,12 +55,12 @@ func importInputsCmd(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 64
 	}
-	fromUnix, err := parseOptionalDate(*from)
+	fromUnix, err := parseOptionalDate(*from, billingLocation())
 	if err != nil || fromUnix == 0 {
 		fmt.Fprintln(os.Stderr, "usage: antitimely import-inputs --from=DATE[THH:MM:SS] [--to=DATE[THH:MM:SS]]")
 		return 64
 	}
-	toUnix, err := parseOptionalDate(*to)
+	toUnix, err := parseOptionalDate(*to, billingLocation())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "invalid --to:", err)
 		return 64

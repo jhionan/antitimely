@@ -26,7 +26,7 @@ func cmdSync(args []string) int {
 	if !status.Configured {
 		fmt.Println("Sync is disabled.")
 	} else {
-		fmt.Printf("Queued changes: %d\n", status.Pending)
+		fmt.Printf("Hours waiting to upload: %d\n", status.Pending)
 		if status.LastSuccessUnix != 0 {
 			fmt.Println("Last successful upload:", time.Unix(status.LastSuccessUnix, 0).Format(time.RFC3339))
 		}
